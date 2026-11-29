@@ -1,6 +1,6 @@
 # Capture Schema Specification
 
-**Version:** 0.1.0-draft
+**Version:** 0.1.0
 **Status:** Normative for v0.1. Shape may change until 1.0.0.
 **Reference implementation:** [`packages/schema`](https://github.com/futurepitcher/presence-capture/tree/main/packages/schema)
 
