@@ -108,7 +108,7 @@ func handle(_ request: [String: Any]) -> [String: Any]? {
             "protocolVersion": protocolVersion,
             // No prompts, no resources, no mutations. Tools only, all read-only.
             "capabilities": ["tools": [String: Any]()],
-            "serverInfo": ["name": "presence-capture-mcp", "version": "0.1.0-draft"],
+            "serverInfo": ["name": "presence-capture-mcp", "version": "0.1.0"],
             "instructions": instructions,
         ])
     case _ where method.hasPrefix("notifications/"):
