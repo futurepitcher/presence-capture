@@ -89,6 +89,21 @@ Per captured artifact, in this order:
   are.
 - While locked, the lock itself is noted. Paused, asleep or another user's
   session: nothing is.
+- Paused because streaming video is on screen (Protected playback, below), it's
+  `{"state", "excluded": true, "playback": true}` with no `source_app`: that
+  capture paused, never what played. The next activity capture is the resume.
+
+## Protected playback
+
+- While a streaming service on the person's list is on screen (an app by
+  bundle ID, the page in front by site, or a browser window by title), every
+  kind of capture is held, as Pause holds it: screen, hearing, sensors and
+  activity (but the note above). The rules and the default list are
+  `packages/schema/cases/playback.json`, with `src/playback.js` the reference.
+- Nothing heard from the last look that saw nothing playing to the first look
+  that sees it gone is kept, however late its transcript arrives.
+- A list that exists but can't be read holds capture until it can be.
+- Dictation, which the person starts by holding a key, isn't held by it.
 
 ## Privacy invariants
 

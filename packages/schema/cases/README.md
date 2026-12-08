@@ -9,6 +9,7 @@ can be held to the same answers.
 | `exclusion.json` | What is never captured: system UI and the lock screen, the app's own windows, and the user's list (R8). Includes how the user's list is parsed | `src/exclusion.js` |
 | `redaction.json` | Secrets and personal identifiers replaced before writing (CONTRACT step 3) | `src/redact.js` |
 | `observations.json` | What a sensor plugin may emit: its header and observations ([ADR 0007](../../../docs/adr/0007-plugins.md)) | `src/observations.js` |
+| `playback.json` | Protected playback (Netflix, Prime Video and the like): what's on screen that holds every kind of capture, and how the person's list of apps, sites and titles is parsed | `src/playback.js` |
 | `sessions.json` | Activity sessions, computed in memory by a reader, never stored (ADR 0008): one app and window, short interruptions taken in, idle and lock ending them | `src/sessions.js` |
 
 The reference implementations are tested against these files in

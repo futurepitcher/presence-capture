@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hearMicrophoneItem: NSMenuItem!
     private var hearSystemAudioItem: NSMenuItem!
     private var approveSensorsItem: NSMenuItem!
+    private var pauseForVideoItem: NSMenuItem!
     private var retentionMenu: NSMenu!
     /// Dictation (R2b, macOS 26): its spans are shared with ambient audio, which drops what was dictated.
     private let dictationSpans = DictationSpans()
@@ -56,11 +57,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let screenHold = HoldState()
     /// Since when the exclusion list has been readable: what's heard is kept only if said since (R8).
     private let exclusionsReadable = ReadableSince()
+    /// When protected playback (Netflix and the like) was on screen: nothing heard then is kept.
+    private let playbackSpans = PlaybackSpans()
+    /// What's holding capture for playback now, as the last look saw it: the rule that matched,
+    /// or that the list couldn't be read. Nil when nothing is.
+    private var playbackHold: PlaybackHold?
     private var timers: [Timer] = []
     private var problem: String?
 
     private var exclusionPath: String { home + "/excluded-windows.txt" }
     private var sensorsPath: String { home + "/sensors.json" }
+    private var playbackPath: String { home + "/streaming.txt" }
+    /// Pause everything while protected playback is on screen: on unless the person turns it off.
+    private var pauseForVideo: Bool { defaults.object(forKey: "pauseForVideo") as? Bool ?? true }
     private var interval: TimeInterval { TimeInterval(defaults.integer(forKey: "interval").nonZero ?? 5) }
     private var retentionDays: Int { defaults.integer(forKey: "retentionDays").nonZero ?? 14 }
     private var hearMicrophone: Bool { defaults.object(forKey: "hearMicrophone") as? Bool ?? false }
@@ -75,9 +84,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Why capture is held now, if it is, read afresh each time: paused, the screens asleep,
-    /// another user's session in front, or locked.
+    /// Why capture is held now, if it is: held by the system or the person (`systemHeldFor`), or
+    /// paused while protected playback is on screen.
     private var heldFor: String? {
+        if let held = systemHeldFor { return held }
+        switch playbackHold {
+        case .playing: return "Paused while video plays"
+        case .listUnreadable: return "Waiting (streaming list can't be read)"
+        case nil: return nil
+        }
+    }
+
+    /// Why capture is held by the system or the person, read afresh each time: paused, the
+    /// screens asleep, another user's session in front, or locked. Dictation, which the person
+    /// starts by holding a key, is held only by these, not by playback.
+    private var systemHeldFor: String? {
         // For good: nothing a notification says resumes capture once Quit is chosen.
         if quitting { return "Quitting" }
         if paused { return "Paused" }
@@ -86,6 +107,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if (session?[kCGSessionOnConsoleKey as String] as? Bool) == false { return "Waiting (another user)" }
         if screenLocked() { return "Waiting (locked)" }
         return nil
+    }
+
+    /// Looks at what's on screen for protected playback, on the main thread, before capture is
+    /// told whether it's held: every tick, and whenever another app comes to the front. The look,
+    /// and whether it found playback, go to PlaybackSpans, so what's heard while it may have been
+    /// playing is never kept. Logs that capture paused or resumed, never what played.
+    private func lookForPlayback(at now: Date = Date()) {
+        let before = playbackHold
+        if !pauseForVideo {
+            playbackHold = nil
+        } else if let list = Playback.load(playbackPath) {
+            let seen = PlaybackWatch.seen(browsers: list.browsers)
+            playbackHold = Playback.match(front: seen.front, windows: seen.windows, list: list).map { PlaybackHold.playing(by: $0.by) }
+        } else {
+            playbackHold = .listUnreadable
+        }
+        playbackSpans.observe(playbackHold != nil, at: now)
+        guard before != playbackHold else { return }
+        switch playbackHold {
+        case .playing(let by): log?.write("playback.paused by=\(by.rawValue)")
+        case .listUnreadable: log?.write("playback.list_unreadable")
+        case nil: log?.write("playback.resumed")
+        }
     }
 
     /// Tells a capture under way to stop at its next window, and the listener whether it may listen,
@@ -106,7 +150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         audio?.tick(listening: !held && CGPreflightScreenCaptureAccess() && loadExclusions() != nil)
         if held {
             activity?.reset()
-            dictation?.cancel(paused ? .paused : .locked)
+            if going || systemHeldFor != nil { dictation?.cancel(paused ? .paused : .locked) }
         }
         // Screen capture reads screenHold, set above, directly: nothing queued can set it back.
     }
@@ -133,16 +177,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let exclusionsReadable = self.exclusionsReadable
                 audio = AudioCapturer(store: store, devices: {
                     (defaults.object(forKey: "hearMicrophone") as? Bool ?? false, defaults.object(forKey: "hearSystemAudio") as? Bool ?? true)
-                }, spans: dictationSpans, mayKeep: { exclusionsReadable.admits($0) }, log: log.write)
+                }, spans: dictationSpans, mayKeep: { exclusionsReadable.admits($0) }, playback: playbackSpans, log: log.write)
                 let exclusions = self.exclusionPath
                 dictation = Dictation(store: store, spans: dictationSpans, defaults: defaults,
-                                      held: { [weak self] in self?.heldFor != nil }, paused: { [weak self] in self?.paused ?? true },
+                                      held: { [weak self] in self?.systemHeldFor != nil }, paused: { [weak self] in self?.paused ?? true },
                                       fragments: { Exclusion.load(exclusions) }, log: log.write)
             }
             let exclusionPath = self.exclusionPath
             let heldNow = self.heldNow
             sensors = SensorPlugins(configPath: sensorsPath, store: store, fragments: { Exclusion.load(exclusionPath) },
                                     held: { heldNow.value }, log: log.write)
+            lookForPlayback()
             holdCapture()
             sensors?.start()
             dictation?.apply()
@@ -167,6 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func schedule(capturer: ScreenCapturer, store: CaptureStore) {
         timers.append(Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
+            // Before anything is captured on this tick: playback on screen holds all of it.
+            self.lookForPlayback()
             let held = self.heldFor != nil
             self.heldNow.value = held
             self.screenHold.set(held)
@@ -178,9 +225,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // An erasure a reader held up is finished as soon as the reader lets go (ADR 0002).
             self.admin.async { if store.isErasurePending { _ = try? store.finishErasure() } }
             // Activity is noted while capturing, and the lock itself is noted while locked (it
-            // carries no app or window). Paused, asleep or another user's: nothing at all.
-            if let fragments, !held || (screenLocked() && !self.paused) {
-                self.activity?.tick(fragments: fragments, seesScreen: seesScreen)
+            // carries no app or window). Paused for playback: noted as excluded time that says so,
+            // with no app, window or service. Paused, asleep or another user's: nothing at all.
+            let pausedForPlayback = held && self.systemHeldFor == nil && self.playbackHold != nil
+            if let fragments, !held || (screenLocked() && !self.paused) || pausedForPlayback {
+                self.activity?.tick(fragments: fragments, seesScreen: seesScreen, playback: pausedForPlayback)
             }
             // A permission taken away stops dictation.
             self.dictation?.check()
@@ -234,6 +283,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                               (NSWorkspace.sessionDidResignActiveNotification, true), (NSWorkspace.sessionDidBecomeActiveNotification, false)] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.holdCapture(going: going) }
         }
+        // Another app in front (perhaps Netflix): looked at at once, not on the next tick.
+        center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.store != nil else { return }
+            let was = self.playbackHold
+            self.lookForPlayback()
+            if was != self.playbackHold {
+                self.holdCapture()
+                self.refresh()
+            }
+        }
         let system = DistributedNotificationCenter.default()
         for (name, going) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
             system.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in self?.holdCapture(going: going) }
@@ -271,6 +330,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in dictationMenu.items where item.action != nil { item.target = self }
         dictationItem.submenu = dictationMenu
         let exclusions = NSMenuItem(title: "Edit Excluded Apps and Windows…", action: #selector(editExclusions), keyEquivalent: "")
+        pauseForVideoItem = NSMenuItem(title: "Pause While Video Plays", action: #selector(togglePauseForVideo), keyEquivalent: "")
+        let streaming = NSMenuItem(title: "Edit Streaming Apps and Sites…", action: #selector(editStreaming), keyEquivalent: "")
         approveSensorsItem = NSMenuItem(title: "Approve Sensors…", action: #selector(approveSensors), keyEquivalent: "")
         let screenItem = NSMenuItem(title: "Allow Screen Recording…", action: #selector(allowScreen), keyEquivalent: "")
         microphoneItem = NSMenuItem(title: "Allow Microphone…", action: #selector(allowMicrophone), keyEquivalent: "")
@@ -296,7 +357,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let setUp = NSMenuItem(title: "Set Up Presence Capture…", action: #selector(showOnboarding), keyEquivalent: "")
         let updates = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
         for item in [stateItem!, audioItem!, .separator(), pauseItem!, forgetQuarter, forgetHour, .separator(), connect, agents, .separator(),
-                     hearMicrophoneItem!, hearSystemAudioItem!, dictationItem!, retention, exclusions, approveSensorsItem!, .separator(),
+                     hearMicrophoneItem!, hearSystemAudioItem!, dictationItem!, retention, exclusions, pauseForVideoItem!, streaming,
+                     approveSensorsItem!, .separator(),
                      screenItem, microphoneItem!, accessibilityItem!, setUp, updates, .separator()] {
             menu.addItem(item)
         }
@@ -323,6 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hearMicrophoneItem.state = hearMicrophone ? .on : .off
         for item in retentionMenu.items { item.state = item.tag == retentionDays ? .on : .off }
         hearSystemAudioItem.state = hearSystemAudio ? .on : .off
+        pauseForVideoItem.state = pauseForVideo ? .on : .off
         dictationItem.isHidden = dictation == nil
         dictateItem.state = DictationSettings.on(defaults) ? .on : .off
         for item in dictationKeyItems { item.state = item.representedObject as? String == DictationSettings.key(defaults).rawValue ? .on : .off }
@@ -331,8 +394,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let waiting = sensors?.unapproved.count ?? 0
         approveSensorsItem.isHidden = waiting == 0
         approveSensorsItem.title = waiting == 1 ? "Approve 1 Sensor…" : "Approve \(waiting) Sensors…"
-        let symbol = problem != nil || !seesScreen ? "exclamationmark.circle" : paused ? "pause.circle" : "record.circle"
+        let symbol = problem != nil || !seesScreen ? "exclamationmark.circle" : paused || playbackHold != nil ? "pause.circle" : "record.circle"
         statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Presence Capture: \(state)")
+    }
+
+    @objc private func togglePauseForVideo() {
+        defaults.set(!pauseForVideo, forKey: "pauseForVideo")
+        lookForPlayback()
+        holdCapture()
+        refresh()
+    }
+
+    /// The person's list of streaming apps, sites and titles, opened in their text editor; made
+    /// from the default list on first use.
+    @objc private func editStreaming() {
+        if !FileManager.default.fileExists(atPath: playbackPath) {
+            try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: playbackPath, contents: Data(Playback.defaultList.utf8))
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: playbackPath))
     }
 
     @objc private func togglePause() {
@@ -724,6 +804,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await MainActor.run { done() }
         }
     }
+}
+
+/// What's holding capture for protected playback.
+enum PlaybackHold: Equatable {
+    /// On screen, by the kind of rule that matched (never which service).
+    case playing(by: Playback.Match.By)
+    /// The person's list exists but can't be read: held until it can be (fail closed).
+    case listUnreadable
 }
 
 /// A Bool read and written from any thread.

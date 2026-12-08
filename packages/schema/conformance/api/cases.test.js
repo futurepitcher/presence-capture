@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { isExcluded, parseExclusionList, SELF_WINDOWS, SYSTEM_APPS } from '../../src/exclusion.js';
+import { DEFAULT_PLAYBACK_LIST, parsePlaybackList, playbackMatch } from '../../src/playback.js';
 import { cleanSourceUrl, redact } from '../../src/redact.js';
 
 const cases = (name) => JSON.parse(readFileSync(new URL(`../../cases/${name}.json`, import.meta.url), 'utf8'));
@@ -9,6 +10,23 @@ const cases = (name) => JSON.parse(readFileSync(new URL(`../../cases/${name}.jso
 const exclusion = cases('exclusion');
 const redaction = cases('redaction');
 const sourceUrl = cases('source-url');
+const playback = cases('playback');
+
+test('playback: the default list parses to the shared one', () => {
+  assert.deepEqual(parsePlaybackList(DEFAULT_PLAYBACK_LIST), playback.default_list);
+});
+
+for (const { text, list } of playback.parse) {
+  test(`playback: the user's list parses: ${JSON.stringify(text).slice(0, 40)}`, () => {
+    assert.deepEqual(parsePlaybackList(text), list);
+  });
+}
+
+for (const c of playback.cases) {
+  test(`playback: ${c.match ? `held (${c.match.by})` : 'captured'}: ${c.why}`, () => {
+    assert.deepEqual(playbackMatch({ front: c.front, windows: c.windows }, playback.default_list), c.match);
+  });
+}
 
 test('R8: the reference holds the same built-in lists as the shared cases', () => {
   assert.deepEqual(SYSTEM_APPS, exclusion.system_apps);
