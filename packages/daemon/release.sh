@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Presence Capture <version> for release: the app, with pcap-mcp and pcap inside it, signed
+# Builds Presence Capture <version> for release: the app, with pcap-mcp, pcap and pcap-topics inside it, signed
 # inside-out with Developer ID and the hardened runtime; a signed DMG, notarized and stapled; and
 # beside it, SHA256SUMS, a CycloneDX SBOM, what it was built with (build-info.json) and the release
 # notes. Every credential comes from the environment, so it runs the same in GitHub Actions
@@ -80,6 +80,7 @@ if [[ "${UNSIGNED}" == false ]]; then
   sign() { codesign --force --timestamp --options runtime --keychain "${KEYCHAIN}" --sign "${APPLE_SIGNING_IDENTITY}" "$@"; }
   sign "${APP}/Contents/MacOS/pcap-mcp"
   sign "${APP}/Contents/MacOS/pcap"
+  sign "${APP}/Contents/MacOS/pcap-topics"
   sign --entitlements "${SCRIPT_DIR}/PresenceCapture.entitlements" "${APP}"
   codesign --verify --strict --deep --verbose=2 "${APP}"
 fi

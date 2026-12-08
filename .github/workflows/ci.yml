@@ -119,6 +119,12 @@ jobs:
         working-directory: packages/daemon
         run: swift test
 
+      # pcap-topics needs Apple Intelligence to answer, so CI builds it and tests
+      # TopicLine (its prompt and its check on every answer) without the model.
+      - name: Build pcap-topics
+        working-directory: packages/daemon
+        run: swift build --product pcap-topics
+
       - name: Link workspaces
         run: npm ci --no-audit --no-fund
 
