@@ -1,4 +1,4 @@
-# RFC 0000: Window descriptions from the on-device model (`screen-vision`)
+# RFC 0035: Window descriptions from the on-device model (`screen-vision`)
 
 - **Status:** Draft
 - **Author:** Claude, for Christopher Pitcher

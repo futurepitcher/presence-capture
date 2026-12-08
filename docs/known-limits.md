@@ -40,7 +40,7 @@ or because it can't be fixed from inside the app.
   the `screen-vision` projection's output, and Forget erases it with the
   capture. The model can misread a window, and redaction covers only the
   shapes it knows. No MCP tool serves descriptions until
-  [RFC 0000](https://github.com/futurepitcher/presence-capture/blob/main/rfcs/0000-screen-vision.md) is accepted.
+  [RFC 0035](https://github.com/futurepitcher/presence-capture/blob/main/rfcs/0035-screen-vision.md) is accepted.
 - **Every capture is `standard`.** The privacy level doesn't yet tell secrets
   from ordinary text. Exclusion, redaction and a grant's types, sources and
   time window do that work (ADR 0001 §6.3).

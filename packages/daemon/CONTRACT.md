@@ -65,7 +65,7 @@ Per captured artifact, in this order:
 8. **Window descriptions (experimental, off by default).** Where the text kept
    for a window says little about it, and the user has turned descriptions
    on, the on-device model may describe the frame while it's still in memory
-   ([RFC 0000](../../rfcs/0000-screen-vision.md)). The frame is never written.
+   ([RFC 0035](../../rfcs/0035-screen-vision.md)). The frame is never written.
    The description is redacted, then kept as the `screen-vision` projection's
    output for that window's capture, sealed under the capture's data key, so
    revoking the capture erases it (R3, R11). It isn't kept if capture was held

@@ -1,7 +1,7 @@
 import Foundation
 
 /// When a window's frame is worth describing with the on-device model (the `screen-vision`
-/// projection, RFC draft `rfcs/0000-screen-vision.md`): only where the text kept for it says little
+/// projection, RFC draft `rfcs/0035-screen-vision.md`): only where the text kept for it says little
 /// about what's on screen (a design canvas, a chart, a photo, a video), and never more often than the
 /// budget allows, so the model runs seldom. Pure, so it's tested without a screen.
 public struct VisionGate: Sendable {
