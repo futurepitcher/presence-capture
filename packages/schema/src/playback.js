@@ -93,8 +93,17 @@ export function parsePlaybackList(text) {
   return list;
 }
 
+// String cuts, not regular expressions that run to the end of the line: the list is the person's
+// file, and a long line must not take quadratic time.
 function bareDomain(value) {
-  return value.replace(/^[a-z][a-z0-9+.-]*:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/^www\./, '').replace(/\.$/, '');
+  let domain = value.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  const cut = domain.search(/[/?#]/);
+  if (cut >= 0) domain = domain.slice(0, cut);
+  const colon = domain.lastIndexOf(':');
+  if (colon >= 0 && /^\d+$/.test(domain.slice(colon + 1))) domain = domain.slice(0, colon);
+  if (domain.startsWith('www.')) domain = domain.slice(4);
+  if (domain.endsWith('.')) domain = domain.slice(0, -1);
+  return domain;
 }
 
 /** The host of an address, lower-cased; null when it has none. */

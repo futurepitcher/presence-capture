@@ -28,6 +28,13 @@ for (const c of playback.cases) {
   });
 }
 
+test('playback: a long list line parses in linear time', () => {
+  // The list is the person's own file; a pasted line can be long and odd.
+  const started = Date.now();
+  for (const line of [`domain: a${'?'.repeat(100_000)}\rx`, `domain: a${'/\r'.repeat(100_000)}`, `domain: ${'1:'.repeat(100_000)}x`]) parsePlaybackList(line);
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+});
+
 test('R8: the reference holds the same built-in lists as the shared cases', () => {
   assert.deepEqual(SYSTEM_APPS, exclusion.system_apps);
   assert.deepEqual(SELF_WINDOWS, exclusion.self_windows);
