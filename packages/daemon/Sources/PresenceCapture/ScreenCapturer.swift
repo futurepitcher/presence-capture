@@ -25,10 +25,22 @@ actor ScreenCapturer {
     private(set) var reads = 0
     private(set) var readMs = 0.0
     private(set) var axReads = 0
+    /// Describes a window whose text says little about it (the `screen-vision` projection): nil
+    /// where this build or this Mac can't, and then nothing is described.
+    private let describer: WindowDescriber?
+    /// Whether describing is on: off by default, read each time, so turning it off stops it at once.
+    private let describeOn: @Sendable () -> Bool
+    private var visionGate = VisionGate()
+    private var visionRegistered = false
+    static let visionProjection = "screen-vision"
 
-    init(store: CaptureStore, holding: HoldState = HoldState(), log: @escaping @Sendable (String) -> Void) {
+    init(store: CaptureStore, holding: HoldState = HoldState(), describer: WindowDescriber? = WindowDescribers.onDevice(),
+         describeOn: @escaping @Sendable () -> Bool = { UserDefaults.standard.bool(forKey: "describeWindows") },
+         log: @escaping @Sendable (String) -> Void) {
         self.store = store
         self.holding = holding
+        self.describer = describer
+        self.describeOn = describeOn
         self.log = log
     }
 
@@ -135,12 +147,13 @@ actor ScreenCapturer {
             }
             // Held (Pause, the lock) while it was read, however briefly: not kept. Nothing below waits.
             guard stillOn(pid, since: holds) else { break }
+            let captureId: String
             do {
                 // Asked again once the store is held for it: a write that waited on another writer
                 // isn't made if capture was held meanwhile, even if it's been let go since.
                 let holding = self.holding
                 let stillPid = pid
-                try store.append(NewCapture(
+                captureId = try store.append(NewCapture(
                     capturedAt: observedAt, captureType: "screen_text", source: "screen", sourceApp: front.bundleIdentifier ?? app,
                     sourceUrl: url, contentText: Redact.redact(text), extraction: extraction)) {
                     let now = holding.now
@@ -156,6 +169,37 @@ actor ScreenCapturer {
             // forgotten), or not written at all, is read again while it's on screen.
             lastKept[window.windowID] = hash
             frames += 1
+            // The frame is still in memory: where the text kept says little about the window, the
+            // on-device model may say what it shows, before the frame is dropped.
+            if let describer, describeOn(),
+               VisionGate.wants(textLength: text.count, width: Double(window.frame.width), height: Double(window.frame.height)),
+               visionGate.take(window: window.windowID, at: Date()) {
+                await describe(image, app: app, captureId: captureId, with: describer, window: window.windowID, title: title, pid: pid, since: holds)
+            }
+        }
+    }
+
+    /// Keeps what the model says a window shows as the `screen-vision` projection's output for that
+    /// window's capture: redacted, sealed under the capture's own key, and erased with it (ADR 0007,
+    /// R11). Not kept if capture was held, the app left the front, or the window was retitled while
+    /// the model looked: what was seen across a Pause isn't kept.
+    private func describe(_ image: CGImage, app: String, captureId: String, with describer: WindowDescriber,
+                          window: CGWindowID, title: String, pid: pid_t, since holds: Int) async {
+        let said = await describer.describe(image, app: app)
+        guard stillOn(pid, since: holds), currentTitle(window) == title,
+              let line = VisionGate.clean(said.map(Redact.redact)) else { return }
+        do {
+            if !visionRegistered {
+                try store.registerProjection(name: Self.visionProjection, kind: "summary")
+                visionRegistered = true
+            }
+            let json = try JSONSerialization.data(withJSONObject: ["text": line, "model": "apple-on-device"], options: [.sortedKeys])
+            try store.addProjectionEntry(projection: Self.visionProjection, captureId: captureId, entryRef: "description",
+                                         output: (kind: "summary", json: json))
+        } catch StoreError.revoked {
+            log("vision.refused_revoked")
+        } catch {
+            log("vision.failed \(String(describing: type(of: error)))")
         }
     }
 
