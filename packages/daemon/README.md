@@ -229,6 +229,26 @@ for the key, and Accessibility to type.
   Ambient audio drops what the microphone heard while you dictated, so nothing
   is kept twice.
 
+## `pcap-topics`, topic lines on this Mac
+
+`pcap-topics` names the work in a stretch of time in a few words, such as
+"Arcadia sponsor deck", with Apple's on-device model (macOS 26 or later, Apple
+Intelligence on). It's for a reader that already holds a stretch's window titles
+and screen text through its own grant, such as Presence's desktop app, so that
+what the reader passes on to an agent is a topic, not the screen.
+
+It opens no store, reaches no network and keeps nothing it's handed. Every answer
+passes `TopicLine.clean` before it's let out: at most five words, and no numbers,
+links, addresses, handles or code-like words. A refusal, or "unclear", is no
+answer at all.
+
+```sh
+swift build --product pcap-topics
+printf '%s\n' '{"id":1,"app":"Claude","titles":["Arcadia sponsor deck"],"texts":["…"]}' | "$(swift build --show-bin-path)/pcap-topics"
+{"ready":true}                      # or {"unavailable":"<reason>"}, and then it stops
+{"id":1,"topic":"Arcadia sponsor deck"}   # no topic when the model had none it could give
+```
+
 ## Layout
 
 | Target | What |
@@ -241,6 +261,7 @@ for the key, and Accessibility to type.
 | `PcapMCP` | `pcap-mcp`, the native MCP server over `CaptureRecall` |
 | `CaptureConnect` | Connecting an agent: its grant, and `pcap-mcp` in its MCP config, shown and confirmed first. Shared by `pcap connect` and the menu |
 | `PcapCLI` | `pcap`, the command line |
+| `PcapTopics` | `pcap-topics`, topic lines from Apple's on-device model ([below](#pcap-topics-topic-lines-on-this-mac)). Opens no store |
 
 ## Transcripts are projections, not captures
 
