@@ -119,6 +119,28 @@ final class DictationAppTests: XCTestCase {
         XCTAssertEqual(try rows(), 2, "the segment and its transcript")
     }
 
+    func testNothingHeardWhileProtectedPlaybackWasOnScreenIsKept() throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("needs macOS 26") }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try CaptureStore(path: dir.appendingPathComponent("store.sqlite").path, masterKey: SymmetricKey(size: .bits256))
+        let playback = PlaybackSpans()
+        let audio = AudioCapturer(store: store, devices: { (true, true) }, playback: playback, log: { _ in })
+        let t0 = Date()
+        let rows = { try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0) }
+        playback.observe(false, at: t0)
+        playback.observe(true, at: t0.addingTimeInterval(5))
+        // Heard between the last tick that saw nothing playing and the one that saw it: not kept.
+        let show = Spoken(at: t0.addingTimeInterval(3), seconds: 2, device: "System Audio (output)", deviceType: "output", text: "a line from the show")
+        audio.keep(show, from: .audio)
+        XCTAssertEqual(try rows(), 0, "kept what was heard as playback began")
+        playback.observe(false, at: t0.addingTimeInterval(60))
+        audio.keep(Spoken(at: t0.addingTimeInterval(30), seconds: 2, device: "Mic (input)", deviceType: "input", text: "the room"), from: .microphone)
+        XCTAssertEqual(try rows(), 0, "kept what was heard while it played, delivered after it stopped")
+        audio.keep(Spoken(at: t0.addingTimeInterval(61), seconds: 2, device: "Mic (input)", deviceType: "input", text: "after"), from: .microphone)
+        XCTAssertEqual(try rows(), 2, "the segment and its transcript")
+    }
+
     func testAmbientAudioDropsWhatWasDictatedFromTheMicrophoneOnly() throws {
         guard #available(macOS 26, *) else { throw XCTSkip("needs macOS 26") }
         let spans = DictationSpans()

@@ -94,7 +94,10 @@ Every capture leaves the server inside an envelope:
 An `activity` capture's `content` is itself JSON text, such as
 `{"app":"Xcode","state":"active","window":"Recall.swift"}`. `state` is `active`,
 `idle` (two minutes without input) or `locked`. An excluded window carries the
-state only: `{"excluded":true,"state":"active"}`.
+state only: `{"excluded":true,"state":"active"}`. Time when capture paused
+because streaming video was on screen says so, and never what played:
+`{"excluded":true,"playback":true,"state":"idle"}`. The next activity capture
+is when it resumed.
 
 The examples below show `provenance` cut to the fields that matter. The real
 thing always has all eight.
