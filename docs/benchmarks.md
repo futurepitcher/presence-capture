@@ -32,7 +32,7 @@ seconds.) The gate is on the second.
 | `now` | 12 ms | 13 ms | 30 ms | 33 ms |
 
 - **The store:** 18,036 captures over 30 days.
-- **Cold start:** 1.3 s for the first call, which reads everything the grant admits into memory.
+- **Cold start:** 1.3 s for the first call, which reads the last 30 days into memory.
 - **While writing:** 354 captures appended during the timed calls.
 - **Targets:** recall@5 at least 0.80 and search p95 under 300 ms while writing, both met. Recall is at the target exactly, with no room to spare.
 - **Answers:** a question counts as answered only by a capture that answers it on its own; one that only mentions the subject doesn't count.
@@ -53,6 +53,32 @@ now answers with one capture of each. Measured on the reference server on
 
 ```sh
 npm run eval -- --days 3 --repeats 6
+```
+
+## The first answer, with a long history
+
+An agent's first question waits while `pcap-mcp` reads what it needs into memory.
+It used to read everything. It now reads as far back as the question goes, and a
+day more ([RFC 0039](https://github.com/futurepitcher/presence-capture/blob/main/rfcs/0039-how-far-back.md)).
+Measured on 2026-12-23 over a synthetic year of 219,036 captures:
+
+| First question to a server just started | Reference, before | Reference, now |
+|---|---|---|
+| A question about today | 218 s | 0.4 s |
+| `search` or `recent`, no time given (30 days) | 218 s | 1.7 s |
+| `search` over the whole year | 218 s | about 20 s |
+| `recent`, once retention has expired 177,600 of them | none in 5 minutes | 2.2 s |
+
+`pcap-mcp` itself, on GitHub's macOS runner, gave its first answer in 2.6 s with a
+year of history, half of it expired, and in 2.5 s with a month. CI fails if the
+first takes over 5 s.
+
+The synthetic captures are short: 126 characters on average. A real screen holds
+more, and takes longer. With 2,000 characters on every screen, the reference took
+0.3 s for a question about today and 4 s for 30 days, and used about 340 MB.
+
+```sh
+npm run eval -- --days 365 --expired 185 --cold-start-ms 5000
 ```
 
 ## Search by meaning

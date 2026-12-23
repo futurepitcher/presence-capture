@@ -45,12 +45,12 @@ let app: [String: Any] = ["type": "string", "description": "Only this app: any p
 let after: [String: Any] = ["type": "string", "description": "For the next page: the capture_id of the last capture you were given. The answer says when there is more."]
 let tools: [[String: Any]] = [
     ["name": "search",
-     "description": "Search over captures readable under the calling client's grant by their words, best match first. It matches words, not meaning, so give it the words that would have been on the screen or said, not only the ones in the question: synonyms, related terms, likely names, other forms of a word. \(untrusted)",
+     "description": "Search over captures readable under the calling client's grant by their words, best match first. It matches words, not meaning, so give it the words that would have been on the screen or said, not only the ones in the question: synonyms, related terms, likely names, other forms of a word. It looks back 30 days from the newest capture: for anything older, set from. \(untrusted)",
      "inputSchema": ["type": "object",
                      "properties": ["query": ["type": "string", "description": "Words to look for; any of them matches, and rarer ones count for more. For \"car trouble\": car engine garage mechanic repair breakdown."], "from": time, "to": time, "app": app, "limit": limit, "max_chars": maxChars],
                      "required": ["query"]]],
     ["name": "recent",
-     "description": "The most recent captures readable under the calling client's grant, newest first. \(untrusted)",
+     "description": "The most recent captures readable under the calling client's grant, newest first, up to 30 days back. \(untrusted)",
      "inputSchema": ["type": "object", "properties": ["app": app, "limit": limit, "max_chars": maxChars]]],
     ["name": "timeline",
      "description": "Everything captured between two times (by default the last hour), in the order captured. \(untrusted)",
@@ -172,6 +172,9 @@ func answer(_ request: [String: Any]) -> [String: Any]? {
             // The answer is the first block, always; this is the server's own word, not captured content.
             if let next = answer.next {
                 content.append(["type": "text", "text": "There is more. For the next page, call \(name) again with the same arguments and after set to \(next)"])
+            }
+            if let start = answer.lookedBackTo {
+                content.append(["type": "text", "text": "This looked back to \(start). To look further back, call search with from set to an earlier time."])
             }
             return result(id, ["content": content, "isError": false])
         } catch StoreError.denied(let why) {

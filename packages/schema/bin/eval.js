@@ -4,6 +4,7 @@
  *
  *   node packages/schema/bin/eval.js [--server <command>] [--fixture eval/fixtures/three-days.json]
  *        [--days 30] [--per-day 600] [--repeats 6] [--embed <command>] [--json <file>] [--no-gate]
+ *        [--expired 185] [--cold-start-ms 5000]
  *
  * It seeds a store with the fixture's captures (each with the id its questions
  * name) and, with --days, that many days of ordinary filler around them
@@ -12,6 +13,10 @@
  * and --master-key-file: how a candidate model for search by meaning is
  * measured, ADR 0008), starts the server as an MCP client would, and asks
  * every question through `search`.
+ *
+ * With --expired, the oldest that many days are then revoked, as retention does,
+ * so the store is one kept for longer than it keeps captures. With
+ * --cold-start-ms, a first call slower than that fails the run too.
  *
  * With --repeats, every screen stays up for that many ticks with a clock
  * ticking on it, so the store holds it that many times, as a real one does. An
@@ -71,6 +76,8 @@ function args() {
     else if (name === '--days') out.days = Number(value);
     else if (name === '--per-day') out.perDay = Number(value);
     else if (name === '--repeats') out.repeats = Number(value);
+    else if (name === '--expired') out.expired = Number(value);
+    else if (name === '--cold-start-ms') out.coldStartMs = Number(value);
     else if (name === '--asked-by') out.askedBy = value;
     else if (name === '--json') out.json = resolve(value);
     else throw new Error(`unknown option: ${name}`);
@@ -262,6 +269,12 @@ async function main() {
       if (batch.length === 1000) flush();
     }
     flush();
+    let expired = 0;
+    if (options.expired > 0) {
+      const first = captures.map((c) => c.at).sort()[0];
+      const until = new Date(Date.parse(first) + options.expired * 86_400_000).toISOString();
+      expired = store.revoke({ scopeKind: 'time_range', scopeValue: `${first}/${until}` }).revokedCaptureIds.length;
+    }
     const grantId = store.issueGrant({ clientId: 'pcap-eval', expiresAt: '2099-01-01T00:00:00.000Z' });
     store.close();
 
@@ -326,6 +339,7 @@ async function main() {
       const report = {
         server: options.server.join(' '),
         captures: captures.length,
+        expired,
         coldStartMs: Math.round(coldStartMs),
         all: score(results),
         keyword: score(results.filter((r) => r.kind === 'keyword')),
@@ -338,13 +352,13 @@ async function main() {
         target: TARGET,
       };
       // Gated on the measured percentile; rounding is for display only.
-      report.pass = report.all.recallAt5 >= TARGET.recallAt5 && writing.search.p95 < TARGET.searchP95Ms;
+      report.pass = report.all.recallAt5 >= TARGET.recallAt5 && writing.search.p95 < TARGET.searchP95Ms && coldStartMs <= (options.coldStartMs ?? Infinity);
 
       const pct = (x) => `${(x * 100).toFixed(0)}%`;
       const lines = (name, summaryOf) => Object.entries(summaryOf).map(([tool, l]) => `${tool.padEnd(10)} p50 ${String(l.p50).padStart(4)} ms   p95 ${String(l.p95).padStart(4)} ms   (${name})`);
       process.stdout.write([
-        `pcap-eval — ${report.captures} captures, server: ${report.server}`,
-        `cold start (first call, building memory): ${report.coldStartMs} ms`,
+        `pcap-eval — ${report.captures} captures${expired ? `, ${expired} of them expired` : ''}, server: ${report.server}`,
+        `cold start (first call, building memory): ${report.coldStartMs} ms${options.coldStartMs ? ` (target: ${options.coldStartMs} ms)` : ''}`,
         ...['all', 'keyword', 'paraphrase'].map((k) => `${k.padEnd(10)} recall@1 ${pct(report[k].recallAt1).padStart(4)}  recall@5 ${pct(report[k].recallAt5).padStart(4)}  MRR ${report[k].mrr.toFixed(2)}  (${report[k].questions} questions)`),
         ...(options.repeats > 1 ? [`distinct   ${pct(report.distinct)} of results are different screens (each screen captured ${options.repeats} times)`] : []),
         ...lines('quiet', report.latencyMs.quiet),

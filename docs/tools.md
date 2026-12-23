@@ -148,8 +148,8 @@ not refused. Grants made by `pcap` and the app allow 100 captures a read.
 "There is more. For the next page, call timeline again with the same arguments
 and after set to cap_…". Do that until no second block comes. Nothing is served
 twice or skipped, captures that share a timestamp included, and a capture
-forgotten between two pages doesn't break the place. An `after` this server
-hasn't read is refused.
+forgotten between two pages doesn't break the place. An `after` that isn't a
+capture the grant admits, or one this server read before it was forgotten, is refused.
 
 **`max_chars`** is the most characters of captured text an answer may hold, over
 all its captures. Every tool takes it. A screen can hold thousands of
@@ -168,13 +168,19 @@ part of its name, in any case. The name is the bundle ID, so `safari` finds
 
 ### search
 
-Keyword search, best match first (BM25), over the text of every capture the
-grant admits.
+Keyword search, best match first (BM25), over the text of the captures the
+grant admits: the last 30 days of them, or as far back as `from` says.
 
 - `query` (string, required): words to look for. Any one of them matches.
-- `from`, `to` (times, optional): limit the search to captures made in that span.
+- `from`, `to` (times, optional): search the captures made in that span. With no
+  `from`, it starts 30 days before the newest capture the grant admits, or before
+  `to` if that's sooner.
 - `app` (string, optional): one app only.
 - `limit` (integer, default 10).
+
+When it stopped at 30 days and found fewer than `limit`, the answer's second
+block says how far back it looked: "This looked back to 2026-11-23T16:20:31.204Z.
+To look further back, call search with from set to an earlier time."
 
 The query is split into words (letters and digits; punctuation is dropped). A
 capture matches if it holds any one of them, in any case. Words match whole:
@@ -208,7 +214,8 @@ due`. That finds what embeddings didn't ([benchmarks.md](benchmarks.md#search-by
 
 ### recent
 
-The newest captures first, of every type the grant admits.
+The newest captures first, of every type the grant admits, up to 30 days back from
+the newest. It says so, as `search` does, when that's fewer than `limit`.
 
 - `app` (string, optional): one app only.
 - `limit` (integer, default 10).
@@ -431,8 +438,10 @@ counts of rows and bytes. Records are hash-chained, so editing one is
 detectable. No tool returns the log, so an agent can't ask for it.
 
 One more read is recorded, under the tool name `index`. To search, `pcap-mcp`
-reads every capture its grant admits into an index that lives in its memory and
-is never written to disk. Each call adds new captures and drops revoked ones.
+reads captures its grant admits into an index that lives in its memory and is
+never written to disk: only as far back as it's asked about, and a day more. A
+question about today reads two days, and one with no time given reads a month. Each
+call adds new captures and drops revoked ones.
 `pcap egress` shows that line as "read into its search index, in pcap-mcp's
 memory on this Mac". It happens again each time an agent starts the server.
 
