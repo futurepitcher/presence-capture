@@ -11,8 +11,8 @@ reviewed by Codex and Claude, and a conformance suite tests it.
 ## Start here
 
 - [Quickstart](quickstart.md): install, set up, and ask an agent something.
-- [Connecting an agent](connect.md): Claude Code, Claude Desktop, Cursor, and
-  any other MCP client.
+- [Connecting an agent](connect.md): Claude Code, Claude Desktop, Cursor,
+  Codex, Gemini CLI, and any other MCP client.
 - [MCP tools](tools.md): what an agent can ask, and what it gets back.
 - [FAQ](faq.md).
 

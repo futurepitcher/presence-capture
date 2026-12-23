@@ -126,8 +126,8 @@ and Pause keep nothing. Its limits are in
 
 ### `pcap-mcp` and grants
 
-An agent starts `pcap-mcp` over stdio. There is no socket (ADR 0001 §4.4). It serves six
-read-only tools (`search`, `recent`, `timeline`, `transcript`, `now`, `session`) and refuses
+An agent starts `pcap-mcp` over stdio. There is no socket (ADR 0001 §4.4). It serves seven
+read-only tools (`search`, `recent`, `timeline`, `transcript`, `now`, `sessions`, `session`) and refuses
 resources, prompts and logging. Grants are enforced in the store layer, below the tools, so a
 handler that forgets to filter still can't over-serve (ADR 0001 §4.1). SQLite limits the
 reader's connection to reads plus inserts into the egress log, so a `pcap-mcp` bug can't

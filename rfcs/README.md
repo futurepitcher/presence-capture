@@ -31,4 +31,5 @@ a new major version. Adding an optional field or op is a minor change.
 
 ## Index
 
-None yet.
+- [0037: Reading a whole day](0037-whole-day-recall.md) (draft)
+- [0037, second part: Grants by app](0037-grants-by-app.md) (draft, in the same pull request)

@@ -165,7 +165,9 @@ struct AgentsReadView: View {
 
     static func scope(_ grant: GrantInfo) -> String {
         let types = grant.captureTypes == ["*"] ? "every kind" : grant.captureTypes.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
-        return "\(grant.privacyLevels.joined(separator: ", ")) · \(types) · up to \(grant.maxRowsPerQuery) a read"
+        let apps = (grant.apps.contains("*") ? "" : " · only \(grant.apps.joined(separator: ", "))")
+            + (grant.hiddenApps.isEmpty ? "" : " · never \(grant.hiddenApps.joined(separator: ", "))")
+        return "\(grant.privacyLevels.joined(separator: ", ")) · \(types)\(apps) · up to \(grant.maxRowsPerQuery) a read"
     }
 
     static func state(_ grant: GrantInfo, now: Date = Date()) -> String {

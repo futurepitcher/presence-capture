@@ -70,7 +70,7 @@ fields may be omitted or `null`.
 | `add_projection_entry` | `projection`, `capture_id`, `entry_ref`; optional `output_kind` and `output_json`, the output kept sealed under the capture's key | `{}` |
 | `revoke` | `scope_kind`, `scope_value`; optional `reason` | `{revocation_id, revoked_capture_ids, erased_on_disk}`, including captures reached through `derived_from`. `erased_on_disk` is false while a reader holds the write-ahead log and the revoked bytes may still be in it; the receipt's `completed_at` stays NULL until the erasure is finished |
 | `retain` | `days`; optional `now` (ISO 8601, for tests) | As `revoke`, or `{revocation_id: null, revoked_capture_ids: []}` when nothing was old enough |
-| `issue_grant` | `client_id`, `expires_at`; optional `privacy_levels`, `capture_types`, `sources`, `domains`, `time_from`, `time_to`, `max_rows_per_query` | `{grant_id}`. Fails with `constraint` for a grant naming `sacred_mode` |
+| `issue_grant` | `client_id`, `expires_at`; optional `privacy_levels`, `capture_types`, `sources`, `domains`, `apps`, `hidden_apps`, `time_from`, `time_to`, `max_rows_per_query` | `{grant_id}`. Fails with `constraint` for a grant naming `sacred_mode` |
 | `revoke_grant` | `grant_id` | `{}` |
 | `read` | `grant_id`, `tool`; optional `query`, `contains`, `limit`, `after_sequence` | `{envelopes}`, as ADR 0001 defines them, in sequence order, each served row recorded in the egress log. Fails with `denied` for a missing, revoked or expired grant |
 | `read_ids` | `grant_id`, `tool`, `capture_ids`; optional `query` | `{envelopes}` of the captures named that the grant admits, in that order, each once, up to the grant's cap, recorded in the egress log. `bad_request` when `capture_ids` isn't a list of strings |
@@ -83,7 +83,7 @@ fields may be omitted or `null`.
 
 After driving writes, the suite opens the store file **read-only** with
 SQLite. It expects the tables and the sealing format of SCHEMA.md
-(migrations `001`–`010`).
+(migrations `001`–`012`).
 
 Payload bytes are read from `payload_blob`, or from a file named by
 `capture_payload.storage_uri` in the form `file:<path relative to the store's

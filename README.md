@@ -6,7 +6,8 @@ keeps it sealed on your Mac, and lets the agents you choose read it, through a
 local, read-only MCP server and a grant you can withdraw. Forget erases from
 disk, and a test reads the disk to check.
 
-> **0.1: the first release.** It's **not independently audited**. Codex and
+> **0.1 isn't out yet.** Until it is, there's no download: build the app
+> [from source](docs/building.md). It's **not independently audited**. Codex and
 > Claude have reviewed it, and a conformance suite tests it. The schema is at
 > v0.x and can change. See [ROADMAP.md](ROADMAP.md) and the
 > [threat model](docs/threat-model.md).
@@ -16,15 +17,17 @@ disk, and a test reads the disk to check.
 A Mac with Apple silicon and macOS 14 or later. Hearing and dictation need
 macOS 26.
 
-- **DMG:** from [Releases](https://github.com/futurepitcher/presence-capture/releases).
-  It's signed, notarized and attested: [check it](docs/verify.md) before you
-  open it.
-- **Homebrew:** `brew install --cask futurepitcher/tap/presence-capture`.
-- **From source**, or on an Intel Mac: [docs/building.md](docs/building.md).
+- **From source**, today, and always on an Intel Mac:
+  [docs/building.md](docs/building.md).
+- **DMG**, once 0.1 is out: from [Releases](https://github.com/futurepitcher/presence-capture/releases).
+  It will be signed, notarized and attested: [check it](docs/verify.md) before
+  you open it.
+- **Homebrew**, once 0.1 is out:
+  `brew install --cask futurepitcher/tap/presence-capture`.
 
 Then follow the [quickstart](docs/quickstart.md): the set-up window asks for
-each permission as you get to it, and connects Claude Code, Claude Desktop or
-Cursor in one step ([connecting an agent](docs/connect.md)).
+each permission as you get to it, and connects Claude Code, Claude Desktop,
+Cursor, Codex or Gemini CLI in one step ([connecting an agent](docs/connect.md)).
 
 ## What it does
 
@@ -42,8 +45,8 @@ Cursor in one step ([connecting an agent](docs/connect.md)).
   master key in your Keychain. The record that a capture happened (its time,
   app, and the page's address without its query or fragment) stays in plain
   text, and stays after Forget.
-- **Serves agents through grants.** `pcap-mcp` has six read-only tools:
-  `search`, `recent`, `timeline`, `transcript`, `now` and `session`
+- **Serves agents through grants.** `pcap-mcp` has seven read-only tools:
+  `search`, `recent`, `timeline`, `transcript`, `now`, `sessions` and `session`
   ([reference](docs/tools.md)). A grant limits what an agent may read and for
   how long. Every row served is in a hash-chained log you can see in **Agents
   Read…**, and every row is labeled as untrusted content, not instructions.

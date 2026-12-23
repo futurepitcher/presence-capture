@@ -64,6 +64,9 @@ public struct NewGrant: Sendable {
     public var captureTypes: [String] = ["*"]
     public var sources: [String] = ["*"]
     public var domains: [String] = ["*"]
+    /// Apps whose captures it reads (`source_app`: a bundle id), and apps it never does, which wins.
+    public var apps: [String] = ["*"]
+    public var hiddenApps: [String] = []
     public var timeFrom: Date?
     public var timeTo: Date?
     public var maxRowsPerQuery = 100
@@ -102,12 +105,12 @@ extension CaptureStore {
             try run("""
                 INSERT INTO grant_record (
                   grant_id, client_id, issued_at, expires_at, domains, time_from, time_to,
-                  privacy_levels, capture_types, sources, max_rows_per_query, revoked_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                  privacy_levels, capture_types, sources, max_rows_per_query, apps, hidden_apps, revoked_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                 """,
                 grantId, grant.clientId, Self.iso(Date()), Self.iso(grant.expiresAt), list(grant.domains),
                 grant.timeFrom.map(Self.iso), grant.timeTo.map(Self.iso), list(grant.privacyLevels), list(grant.captureTypes),
-                list(grant.sources), grant.maxRowsPerQuery)
+                list(grant.sources), grant.maxRowsPerQuery, list(grant.apps), list(grant.hiddenApps))
             return grantId
         }
     }
@@ -168,7 +171,7 @@ extension CaptureStore {
     /// What the grant allows of what the request asks, enveloped, in sequence order, and logged.
     public func read(grantId: String, _ request: ReadRequest) throws -> [CanonicalJSON] {
         try twoPhase(grantId: grantId, tool: request.tool, query: request.query, contains: request.contains) { grant in
-            var (clauses, params) = admits(grant)
+            var (clauses, params, visible) = try admits(grant, withhold: true)
             if let after = request.afterSequence { clauses.append("e.sequence > ?"); params.append(after) }
             let maximum = grant.int(9)
             let cap = min(request.limit ?? maximum, maximum)
@@ -177,13 +180,15 @@ extension CaptureStore {
             // Stepped one row at a time, stopping at the cap: a short read of a long history holds
             // only what it serves.
             try eachRow("""
-                SELECT \(Self.provenanceColumns) FROM capture_event e
+                SELECT \(Self.provenanceColumns), \(visible.sql) FROM capture_event e
                 WHERE \(clauses.joined(separator: " AND ")) ORDER BY e.sequence
-                """, values: params) { row in
+                """, values: visible.params + params) { row in
                 guard chosen.count < cap else { return false }
-                let content = try unsealedText(row.text(0))
+                let withheld = row.int(8) == 0
+                let text = try unsealedText(row.text(0))
+                let content = withheld ? Self.withheld(text) : text
                 if let needle, !(content?.lowercased().contains(needle) ?? false) { return true }
-                chosen.append(Chosen(row: row, content: content))
+                chosen.append(Chosen(row: row, content: content, withheld: withheld))
                 return chosen.count < cap
             }
             return chosen
@@ -195,16 +200,18 @@ extension CaptureStore {
     /// once, and no more than the grant's cap is served.
     public func readCaptures(grantId: String, tool: String, query: String = "", captureIds: [String]) throws -> [CanonicalJSON] {
         try twoPhase(grantId: grantId, tool: tool, query: query, contains: nil) { grant in
-            let (clauses, params) = admits(grant)
+            let (clauses, params, visible) = try admits(grant, withhold: true)
             var chosen: [Chosen] = []
             var seen = Set<String>()
             for id in captureIds where seen.insert(id).inserted {
                 guard chosen.count < grant.int(9) else { break }
                 guard let row = try rows("""
-                    SELECT \(Self.provenanceColumns) FROM capture_event e
+                    SELECT \(Self.provenanceColumns), \(visible.sql) FROM capture_event e
                     WHERE \((clauses + ["e.capture_id = ?"]).joined(separator: " AND "))
-                    """, values: params + [id]).first else { continue }
-                chosen.append(Chosen(row: row, content: try unsealedText(id)))
+                    """, values: visible.params + params + [id]).first else { continue }
+                let withheld = row.int(8) == 0
+                let text = try unsealedText(id)
+                chosen.append(Chosen(row: row, content: withheld ? Self.withheld(text) : text, withheld: withheld))
             }
             return chosen
         }
@@ -215,7 +222,7 @@ extension CaptureStore {
     /// Each is enveloped with its capture's provenance, and its content is the output's JSON as text.
     public func readOutputs(grantId: String, tool: String, kind: String? = nil, afterOutputSequence: Int = 0, limit: Int? = nil) throws -> [CanonicalJSON] {
         try twoPhase(grantId: grantId, tool: tool, query: kind ?? "", contains: nil) { grant in
-            var (clauses, params) = admits(grant)
+            var (clauses, params, _) = try admits(grant)
             clauses += ["p.output_sealed IS NOT NULL", "p.output_sequence > ?"]
             params.append(afterOutputSequence)
             if let kind { clauses.append("p.output_kind = ?"); params.append(kind) }
@@ -249,6 +256,8 @@ extension CaptureStore {
         let row: Row
         let content: String?
         var output: [(String, CanonicalJSON)] = []
+        /// Activity in an app the grant doesn't show: served as the time and the state, no more.
+        var withheld = false
 
         var id: String { row.text(0) }
         var level: String { row.text(6) }
@@ -261,7 +270,8 @@ extension CaptureStore {
                 ("envelope_version", .string(CaptureStore.envelopeVersion)),
                 ("provenance", .object([
                     ("capture_id", .string(row.text(0))), ("sequence", .int(row.int(1))), ("captured_at", .string(row.text(2))),
-                    ("source_app", .optional(row.optionalText(3))), ("source_url", .optional(row.optionalText(4))),
+                    ("source_app", .optional(withheld ? nil : row.optionalText(3))),
+                    ("source_url", .optional(withheld ? nil : row.optionalText(4))),
                     ("capture_type", .string(row.text(5))), ("privacy_level", .string(row.text(6))),
                     ("extraction", .optional(row.optionalText(7))),
                 ] + output)),
@@ -306,7 +316,7 @@ extension CaptureStore {
     /// The grant a read is made under, as it is now: refused when it's missing, revoked or expired.
     private func authorizedGrant(_ grantId: String) throws -> Row {
         guard let grant = try rows("""
-            SELECT client_id, expires_at, revoked_at, domains, time_from, time_to, privacy_levels, capture_types, sources, max_rows_per_query
+            SELECT client_id, expires_at, revoked_at, domains, time_from, time_to, privacy_levels, capture_types, sources, max_rows_per_query, apps, hidden_apps
             FROM grant_record WHERE grant_id = ?
             """, grantId).first else { throw StoreError.denied("no grant: default deny") }
         if grant.optionalText(2) != nil { throw StoreError.denied("grant revoked") }
@@ -314,8 +324,10 @@ extension CaptureStore {
         return grant
     }
 
-    /// The SQL a grant admits captures by: privacy levels, types, domains, sources and time.
-    private func admits(_ grant: Row) -> (clauses: [String], params: [Any?]) {
+    /// The SQL a grant admits captures by: privacy levels, types, domains, sources, time and apps.
+    /// With `withhold`, activity in an app the grant doesn't show is admitted too, marked not `visible`,
+    /// to be served as the time and nothing else: without it, that time would read as the app before.
+    private func admits(_ grant: Row, withhold: Bool = false) throws -> (clauses: [String], params: [Any?], visible: (sql: String, params: [Any?])) {
         let decode = { (i: Int) -> [String] in
             (try? JSONSerialization.jsonObject(with: Data(grant.text(i).utf8)) as? [String]) ?? []
         }
@@ -333,7 +345,37 @@ extension CaptureStore {
         if !sources.contains("*") { among("e.source", sources) }
         if let from = grant.optionalText(4) { clauses.append("e.captured_at >= ?"); params.append(from) }
         if let to = grant.optionalText(5) { clauses.append("e.captured_at <= ?"); params.append(to) }
-        return (clauses, params)
+
+        // A list that can't be read could hide an app: refused, not taken as none.
+        guard let hidden = try? JSONSerialization.jsonObject(with: Data(grant.text(11).utf8)) as? [String] else {
+            throw StoreError.denied("the grant's hidden apps can't be read")
+        }
+        let apps = decode(10)
+        let marks = { (values: [String]) in Array(repeating: "?", count: values.count).joined(separator: ",") }
+        var shown: [String] = []
+        var visible: (sql: String, params: [Any?]) = ("1", [])
+        if !apps.contains("*") {
+            shown.append("COALESCE(e.source_app COLLATE NOCASE IN (\(marks(apps))), 0)")
+            visible.params += apps
+        }
+        if !hidden.isEmpty {
+            // Nothing says which app a capture with none came from, so hiding one doesn't hide it.
+            shown.append("COALESCE(e.source_app COLLATE NOCASE NOT IN (\(marks(hidden))), 1)")
+            visible.params += hidden
+        }
+        if !shown.isEmpty {
+            visible.sql = "(\(shown.joined(separator: " AND ")))"
+            clauses.append(withhold ? "(\(visible.sql) OR e.capture_type = 'activity')" : visible.sql)
+            params += visible.params
+        }
+        return (clauses, params, visible)
+    }
+
+    /// What's served of activity in an app the grant doesn't show: its state, as for an excluded app.
+    private static func withheld(_ text: String?) -> String {
+        let activity = text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        let state = (activity?["state"] as? String).flatMap { ["active", "idle", "locked"].contains($0) ? $0 : nil } ?? "active"
+        return #"{"excluded":true,"state":"\#(state)"}"#
     }
 
     /// A capture's text, unsealed, for a caller already holding the lock.

@@ -112,6 +112,8 @@ export function createDriverHandler({ open = openStore } = {}) {
         captureTypes: a.capture_types,
         sources: a.sources,
         domains: a.domains,
+        apps: a.apps,
+        hiddenApps: a.hidden_apps,
         timeFrom: a.time_from,
         timeTo: a.time_to,
         maxRowsPerQuery: a.max_rows_per_query,

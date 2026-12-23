@@ -94,6 +94,9 @@ final class MenuTests: XCTestCase {
         XCTAssertTrue(AgentsReadView.state(grant("cursor", expires: -3600), now: now).hasPrefix("Expired "))
         XCTAssertTrue(AgentsReadView.state(grant("cursor", expires: 3600, revoked: true), now: now).hasPrefix("Withdrawn "))
         XCTAssertEqual(AgentsReadView.scope(grant("cursor", expires: 1, types: ["screen_text", "activity"])), "standard · screen text, activity · up to 100 a read")
+        var limited = grant("cursor", expires: 1)
+        (limited.apps, limited.hiddenApps) = (["com.apple.Safari"], ["com.apple.MobileSMS"])
+        XCTAssertEqual(AgentsReadView.scope(limited), "standard · every kind · only com.apple.Safari · never com.apple.MobileSMS · up to 100 a read")
         XCTAssertEqual(AgentsReadView.summary(line("2026-10-14", "cursor", "search", rows: 3, types: ["screen_text": 2, "audio_transcript": 1])),
                        "2 reads, 3 items: 2 screen text, 1 audio transcript")
         XCTAssertEqual(AgentsReadView.summary(line("2026-10-14", "cursor", "index", rows: 1800, types: ["screen_text": 1800])),

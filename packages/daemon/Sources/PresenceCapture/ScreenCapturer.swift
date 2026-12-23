@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CaptureCore
 import CaptureStore
+import CryptoKit
 import ScreenCaptureKit
 
 /// Every tick, each on-screen window of the frontmost app, kept as text: the focused one read from
@@ -18,16 +19,38 @@ actor ScreenCapturer {
     /// read here at once, not through this actor (which a capture under way holds, in Accessibility
     /// or OCR, for as long as they take).
     private let holding: HoldState
-    /// The image hash last kept, by window: an unchanged window isn't kept again.
-    private var lastKept: [CGWindowID: String] = [:]
+    /// The image hash last kept, by window, and when what it shows was: an unchanged window isn't kept
+    /// again, for a while (`keptAgainAfter`).
+    private var lastKept: [CGWindowID: (hash: String, at: Date)] = [:]
+    /// The capture last kept of each window in this stretch, when, and a fingerprint of what it held
+    /// (never the text): an image that changed without its words changing (a caret, an animation, a
+    /// video) isn't kept again, for a while.
+    private var lastText: [CGWindowID: (captureId: String, digest: SHA256.Digest, at: Date)] = [:]
+    /// What the person is at, as activity tells one session from the next: the window in front, by
+    /// title, and whether they're there.
+    private struct Stretch: Equatable {
+        var pid: pid_t
+        var window: CGWindowID?
+        var title: String?
+        var holds: Int
+        var idle: Bool
+    }
+    private var stretch: (Stretch, seen: Date)?
+    /// What hasn't changed is kept again after this long, so a page read all afternoon is in each hour
+    /// of it, and in the session that comes back to it.
+    private static let keptAgainAfter: TimeInterval = 600
     /// Counts for the hourly log line: never what was read.
     private(set) var frames = 0
     private(set) var reads = 0
     private(set) var readMs = 0.0
     private(set) var axReads = 0
 
-    init(store: CaptureStore, holding: HoldState = HoldState(), log: @escaping @Sendable (String) -> Void) {
+    /// How often `tick` is called, in seconds.
+    private let interval: TimeInterval
+
+    init(store: CaptureStore, holding: HoldState = HoldState(), interval: TimeInterval = 5, log: @escaping @Sendable (String) -> Void) {
         self.store = store
+        self.interval = interval
         self.holding = holding
         self.log = log
     }
@@ -75,6 +98,20 @@ actor ScreenCapturer {
         // Remembered while a window is on screen at all, so switching apps and back keeps nothing twice.
         let onScreen = Set(content.windows.map(\.windowID))
         lastKept = lastKept.filter { onScreen.contains($0.key) }
+        lastText = lastText.filter { onScreen.contains($0.key) }
+        // In a new stretch, what's shown is kept again if its image changed at all: a session holds
+        // what was on screen during it. So too after a gap in the ticks (locked, asleep).
+        let focusedNow = FrontWindow.of(Set(windows.map(\.windowID)), pid: pid, frontToBack: listedWindows())
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) >= ActivityCapturer.idleAfter
+        let now = Stretch(pid: pid, window: focusedNow, title: windows.first { $0.windowID == focusedNow }?.title, holds: holds, idle: idle)
+        if let (was, seen) = stretch, Date().timeIntervalSince(seen) <= max(20, 4 * interval) {
+            // Retitled, the window in front is another page: the rest are as they were.
+            if (was.pid, was.window, was.holds, was.idle) != (now.pid, now.window, now.holds, now.idle) { lastText = [:] }
+            else if was.title != now.title, let focusedNow { lastText[focusedNow] = nil }
+        } else {
+            lastText = [:]
+        }
+        stretch = (now, Date())
         for window in windows {
             let title = window.title ?? ""
             // Exclusion before any bytes exist (R8): an excluded window is never captured at all.
@@ -99,7 +136,7 @@ actor ScreenCapturer {
             guard currentTitle(window.windowID) == title else { continue }
             let hash = OCR.hash(image)
             // Unchanged since it was last kept: dropped, not stored (R7).
-            if lastKept[window.windowID] == hash { continue }
+            if let last = lastKept[window.windowID], last.hash == hash, observedAt.timeIntervalSince(last.at) < Self.keptAgainAfter { continue }
             let focused = window.windowID == FrontWindow.of(Set(windows.map(\.windowID)), pid: pid, frontToBack: listedWindows())
             // The app's own text first, where it exposes it for this window: exact, and no OCR.
             // Only the focused window can be read this way, and only what's visible in it.
@@ -120,7 +157,7 @@ actor ScreenCapturer {
             guard stillOn(pid, since: holds), currentTitle(window.windowID) == title, let text else { continue }
             // Nothing in it to keep: remembered as read, so an unchanged blank window isn't read again.
             guard !text.isEmpty else {
-                lastKept[window.windowID] = hash
+                lastKept[window.windowID] = (hash, observedAt)
                 continue
             }
             // A page's address only where the browser says it (never inferred from what's on screen),
@@ -135,14 +172,24 @@ actor ScreenCapturer {
             }
             // Held (Pause, the lock) while it was read, however briefly: not kept. Nothing below waits.
             guard stillOn(pid, since: holds) else { break }
+            let redacted = Redact.redact(text)
+            let digest = SHA256.hash(data: Data("\(title)\u{0}\(url ?? "")\u{0}\(redacted)".utf8))
+            // The same words as the capture last kept of it, which is still there to be read (not
+            // forgotten since): nothing new to keep.
+            if let last = lastText[window.windowID], last.digest == digest,
+               observedAt.timeIntervalSince(last.at) < Self.keptAgainAfter, try store.contentText(last.captureId) != nil {
+                lastKept[window.windowID] = (hash, last.at)
+                continue
+            }
+            let captureId: String
             do {
                 // Asked again once the store is held for it: a write that waited on another writer
                 // isn't made if capture was held meanwhile, even if it's been let go since.
                 let holding = self.holding
                 let stillPid = pid
-                try store.append(NewCapture(
+                captureId = try store.append(NewCapture(
                     capturedAt: observedAt, captureType: "screen_text", source: "screen", sourceApp: front.bundleIdentifier ?? app,
-                    sourceUrl: url, contentText: Redact.redact(text), extraction: extraction)) {
+                    sourceUrl: url, contentText: redacted, extraction: extraction)) {
                     let now = holding.now
                     return !now.held && now.holds == holds && !screenLocked() && NSWorkspace.shared.frontmostApplication?.processIdentifier == stillPid
                 }
@@ -154,7 +201,8 @@ actor ScreenCapturer {
             }
             // Remembered only once it's kept: a window whose text was refused (its moment was
             // forgotten), or not written at all, is read again while it's on screen.
-            lastKept[window.windowID] = hash
+            lastKept[window.windowID] = (hash, observedAt)
+            lastText[window.windowID] = (captureId, digest, observedAt)
             frames += 1
         }
     }

@@ -40,16 +40,19 @@ there — so a bug in this package cannot over-serve. That is the point of
 enforcing below the tool layer rather than inside it.
 
 - **Local transport only.** No network listener.
-- **Read-only.** Six tools, the same in `pcap-mcp`, the native server:
+- **Read-only.** Seven tools, the same in `pcap-mcp`, the native server:
 
   | Tool | Answers |
   |------|---------|
-  | `search(query, from?, to?, limit?)` | Keyword search (FTS5, BM25), best match first |
-  | `recent(limit?)` | The newest captures first |
-  | `timeline(from?, to?, limit?)` | Everything in a span (by default the last hour), in order |
-  | `transcript(from?, to?, device?, limit?)` | What was said, from the microphone (`input`), this Mac (`output`), or both |
+  | `search(query, from?, to?, app?, limit?)` | Keyword search (FTS5, BM25), best match first, one capture of each screen |
+  | `recent(app?, limit?)` | The newest captures first |
+  | `timeline(from?, to?, app?, after?, limit?)` | Everything in a span (by default the last hour), in order |
+  | `transcript(from?, to?, device?, after?, limit?)` | What was said, from the microphone (`input`), this Mac (`output`), or both |
   | `now()` | The latest session, with its activity, screen text, and everything said in the last five minutes, newest first |
-  | `session(id, limit?)` | One session and everything captured during it |
+  | `sessions(from?, to?, app?, after?, limit?)` | The sessions in a span (by default the last day), oldest first |
+  | `session(id, after?, limit?)` | One session and everything captured during it |
+
+  Each also takes `max_chars`, the captured text its answer may hold in all.
 
   A session ([`cases/sessions.json`](../schema/cases/sessions.json)) is a
   stretch of active time in one app and window, computed from activity, never

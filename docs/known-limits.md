@@ -79,6 +79,12 @@ Dictation is experimental in 0.1.
 
 ## Agents and the log
 
+- **Hiding an app hides what was captured in it, not every trace of it.** An
+  agent kept from Messages can still read a message quoted in an email, or read
+  aloud while the Mac was heard: speech isn't tied to an app. Limit
+  `--types` as well to keep speech from it. The agent also sees that you were in
+  some app it isn't shown, and for how long, and gaps in `sequence` say how many
+  captures it wasn't given.
 - **A denied read isn't logged.** A call with no grant, or an expired or
   revoked one, gets an explicit denial, never an empty answer, but 0.1 doesn't
   write the denial to the egress log, as ADR 0001 says it should: each record
