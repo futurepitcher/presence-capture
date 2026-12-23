@@ -28,7 +28,8 @@ As [SCHEMA.md](../docs/spec/SCHEMA.md) states it, under `grant_record`. In short
 - `hidden_apps` defaults to `[]`, and wins over `apps`. A capture with no
   `source_app` isn't hidden, since nothing says where it came from.
 - An `activity` capture they don't admit is served **withheld**: when, and
-  whether active, idle or locked, but no app, window or address.
+  whether active, idle or locked, but no app, window or address. One that says the
+  same as the activity before it isn't served, so window changes don't show.
 
 Every read goes through this, in the store, below any tool: by sequence, by id,
 and a projection's outputs. A withheld capture's outputs are not served.
@@ -47,7 +48,8 @@ It only narrows what a grant serves, and the default is what every grant did
 before. The one thing served of a hidden app is that time was spent in some app
 the grant doesn't show. That's the choice already made for an app excluded from
 capture. Leaving the time out would make an agent say the app before went on
-through it, which is wrong, and tells it less honestly what it isn't shown.
+through it, which is wrong. An agent can also count what it
+wasn't given, from the gaps in `sequence`, as it can with any other limit of a grant.
 
 A list that can't be read is refused by the schema (a CHECK), and by the native
 store, which serves nothing rather than take it as an empty one.

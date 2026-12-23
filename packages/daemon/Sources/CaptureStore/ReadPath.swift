@@ -172,6 +172,7 @@ extension CaptureStore {
     public func read(grantId: String, _ request: ReadRequest) throws -> [CanonicalJSON] {
         try twoPhase(grantId: grantId, tool: request.tool, query: request.query, contains: request.contains) { grant in
             var (clauses, params, visible) = try admits(grant, withhold: true)
+            let admitted = (clauses, params, visible)
             if let after = request.afterSequence { clauses.append("e.sequence > ?"); params.append(after) }
             let maximum = grant.int(9)
             let cap = min(request.limit ?? maximum, maximum)
@@ -187,6 +188,7 @@ extension CaptureStore {
                 let withheld = row.int(8) == 0
                 let text = try unsealedText(row.text(0))
                 let content = withheld ? Self.withheld(text) : text
+                if withheld, try content == activityBefore(row.int(1), admitted) { return true }
                 if let needle, !(content?.lowercased().contains(needle) ?? false) { return true }
                 chosen.append(Chosen(row: row, content: content, withheld: withheld))
                 return chosen.count < cap
@@ -211,7 +213,9 @@ extension CaptureStore {
                     """, values: visible.params + params + [id]).first else { continue }
                 let withheld = row.int(8) == 0
                 let text = try unsealedText(id)
-                chosen.append(Chosen(row: row, content: withheld ? Self.withheld(text) : text, withheld: withheld))
+                let content = withheld ? Self.withheld(text) : text
+                if withheld, try content == activityBefore(row.int(1), (clauses, params, visible)) { continue }
+                chosen.append(Chosen(row: row, content: content, withheld: withheld))
             }
             return chosen
         }
@@ -369,6 +373,17 @@ extension CaptureStore {
             params += visible.params
         }
         return (clauses, params, visible)
+    }
+
+    /// What the grant sees of the activity before this one: a withheld capture that says the same isn't
+    /// served, so changing windows in an app the grant doesn't show can't be seen, or counted.
+    private func activityBefore(_ sequence: Int, _ admitted: (clauses: [String], params: [Any?], visible: (sql: String, params: [Any?]))) throws -> String? {
+        guard let row = try rows("""
+            SELECT e.capture_id, \(admitted.visible.sql) FROM capture_event e
+            WHERE \(admitted.clauses.joined(separator: " AND ")) AND e.capture_type = 'activity' AND e.sequence < ? ORDER BY e.sequence DESC LIMIT 1
+            """, values: admitted.visible.params + admitted.params + [sequence]).first else { return nil }
+        let text = try unsealedText(row.text(0))
+        return row.int(1) == 0 ? Self.withheld(text) : text
     }
 
     /// What's served of activity in an app the grant doesn't show: its state, as for an excluded app.
