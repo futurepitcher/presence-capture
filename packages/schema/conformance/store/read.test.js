@@ -205,26 +205,6 @@ test('a grant kept from an app serves none of it but the time spent there, howev
   assert.deepEqual((await call('read_ids', { grant_id, tool: 'search', capture_ids: [slack] })).envelopes, []);
 }));
 
-test('changing windows in a hidden app does not show, and time after it does', () => withStore(async ({ call }) => {
-  const activity = (source_app, window, state = 'active') => call('append', {
-    capture_type: 'activity', source: 'activity', source_app, privacy_level: 'standard', extraction: 'none',
-    content_text: JSON.stringify({ app: source_app, state, window }),
-  });
-  const { grant_id } = await call('issue_grant', { client_id: 'c', expires_at: FUTURE, hidden_apps: ['chat'] });
-  const all = [];
-  for (const [app, window, state] of [['web', 'a'], ['chat', 'Ann'], ['chat', 'Bob'], ['chat', 'Cy'], ['chat', 'Cy', 'idle'], ['chat', 'Ann'], ['web', 'a'], ['chat', 'Ann']]) {
-    all.push((await activity(app, window, state)).capture_id);
-  }
-  const shown = [0, 1, 4, 5, 6, 7].map((i) => all[i]);
-  const idsOf = ({ envelopes }) => envelopes.map((e) => e.presence_capture_untrusted.provenance.capture_id);
-  assert.deepEqual(idsOf(await call('read', { grant_id, tool: 'recent' })), shown);
-  assert.deepEqual(idsOf(await call('read_ids', { grant_id, tool: 'session', capture_ids: all })), shown);
-  // The same when a reader goes on from the middle of it, as an index does.
-  const { envelopes } = await call('read', { grant_id, tool: 'index', limit: 2 });
-  const after_sequence = envelopes.at(-1).presence_capture_untrusted.provenance.sequence;
-  assert.deepEqual(idsOf(await call('read', { grant_id, tool: 'index', after_sequence })), shown.slice(2));
-}));
-
 test('an app both named and hidden is hidden, and what was made from its captures is too', () => withStore(async ({ call }) => {
   const ids = await seedApps(call);
   await call('register_projection', { name: 'summaries', kind: 'summary' });

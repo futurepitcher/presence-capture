@@ -259,9 +259,7 @@ except that an `activity` capture that the rest of the grant admits is served
 **withheld**: `source_app` and `source_url` are `null`, and its content is
 `{"excluded":true,"state":S}`, where S is its own `state` when that's `active`,
 `idle` or `locked`, and `active` otherwise. A read's substring is matched against
-the text as served, so it can't tell what was withheld. A withheld capture whose
-content is the same as that of the admitted activity before it, as served, MUST NOT
-be served at all: it would show each change of window there.
+the text as served, so it can't tell what was withheld.
 
 - **`record_hash`** is the SHA-256, in hex, of this exact UTF-8 text:
   ```

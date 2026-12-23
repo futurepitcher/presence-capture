@@ -421,7 +421,7 @@ made by `pcap` or the app limits:
 text is never served, found or indexed. Its `activity` captures are served with no
 app, no address and the content `{"excluded":true,"state":"active"}`, as an app
 you excluded from capture has, so a session before it isn't said to have gone on
-through it. Changing windows there isn't served at all. What an agent can still
+through it. Changing windows there doesn't show in any tool's answer. What an agent can still
 work out is how many captures it wasn't shown, from the gaps in `sequence`.
 
 **Every read is recorded.** The egress log gets one record per call, an empty

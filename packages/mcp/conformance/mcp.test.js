@@ -453,6 +453,31 @@ test('recall: time in an app the grant hides is there, and is not said to be the
   assert.deepEqual(envelopesFrom(await call(rpc, 'search', { query: 'inbox' })), []);
 }));
 
+test('recall: changing windows in a hidden app shows in no answer, before or after a Forget', () => withServer({
+  seed: [
+    activity(50, 'Notes', 'Plan'),
+    activity(40, 'Mail', 'Ann'), activity(35, 'Mail', 'Bob'), activity(30, 'Mail', 'Cy'),
+    activity(20, 'Mail', 'Cy', 'idle'), activity(15, 'Mail', 'Ann'),
+    activity(10, 'Notes', 'Plan'),
+  ],
+  grant: { hiddenApps: ['Mail'] },
+}, async ({ rpc, admin }) => {
+  const states = (envelopes) => envelopes.map((e) => JSON.parse(e.presence_capture_untrusted.content)).map((c) => c.window ?? c.state);
+  const hour = { from: ago(60) };
+  const shown = envelopesFrom(await call(rpc, 'timeline', hour));
+  assert.deepEqual(states(shown), ['Plan', 'active', 'idle', 'active', 'Plan']);
+  assert.deepEqual(states(envelopesFrom(await call(rpc, 'recent'))), ['Plan', 'active', 'idle', 'active', 'Plan']);
+  assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'excluded active' })).filter((e) => !JSON.parse(e.presence_capture_untrusted.content).app).length, 3);
+  const { sessions } = resultOf(await call(rpc, 'sessions', hour));
+  assert.equal(resultOf(await call(rpc, 'session', { id: sessions[1].id })).session.capture_ids.length, 1, 'a session counts the windows');
+  assert.deepEqual((await pages(rpc, 'timeline', { ...hour, limit: 2 }, (envelopes) => states(envelopes))), [['Plan', 'active'], ['idle', 'active'], ['Plan']]);
+
+  // The first of them forgotten, the next one says the time was spent elsewhere.
+  admin.revoke({ scopeKind: 'capture', scopeValue: shown[1].presence_capture_untrusted.provenance.capture_id });
+  assert.deepEqual(states(envelopesFrom(await call(rpc, 'timeline', hour))), ['Plan', 'active', 'idle', 'active', 'Plan']);
+  assert.equal(resultOf(await call(rpc, 'sessions', hour)).sessions[0].ended_at, envelopesFrom(await call(rpc, 'timeline', hour))[1].presence_capture_untrusted.provenance.captured_at);
+}));
+
 test('recall: sessions pages within the grant, says nothing to a client with none, and forgets with the store', async () => {
   await withServer({ seed: DAY, grant: { maxRowsPerQuery: 2 } }, async ({ rpc, admin }) => {
     assert.deepEqual(await pages(rpc, 'sessions', {}, windows), [['Plan', 'app'], ['Inbox', 'tests']]);

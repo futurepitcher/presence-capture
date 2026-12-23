@@ -753,7 +753,6 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     checkLimit(limit);
     return twoPhase(grantId, (grant) => {
       const { clauses, params, visible } = admits(grant, { withhold: true });
-      const base = { clauses: [...clauses], params: [...params] };
       if (afterSequence != null) { clauses.push('e.sequence > ?'); params.push(afterSequence); }
       // Content is sealed, so `contains` is matched after unsealing, and only
       // rows the grant already admits are ever unsealed. Case-insensitive, as
@@ -764,7 +763,6 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       const candidates = db.prepare(`SELECT e.*, ${visible.sql} AS visible FROM capture_event e WHERE ${clauses.join(' AND ')} ORDER BY e.sequence`).iterate(...visible.params, ...params);
       for (const row of candidates) {
         if (rows.length >= cap) break;
-        if (!row.visible && repeats(row, { clauses: base.clauses, params: base.params, visible })) continue;
         const text = textFor(row);
         if (needle && !text?.toLowerCase().includes(needle)) continue;
         rows.push({ envelope: envelopeOf(row, text) });
@@ -790,7 +788,7 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       for (const id of new Set(captureIds)) {
         if (rows.length >= grant.max_rows_per_query) break;
         const row = one.get(...visible.params, ...params, id);
-        if (row && (row.visible || !repeats(row, { clauses, params, visible }))) rows.push({ envelope: envelopeOf(row, textFor(row)) });
+        if (row) rows.push({ envelope: envelopeOf(row, textFor(row)) });
       }
       return rows;
     }, { tool, query, contains: null });
@@ -889,19 +887,6 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       params.push(...visible.params);
     }
     return { clauses, params, visible };
-  }
-
-  /**
-   * Whether a withheld row says the same as the activity before it that the
-   * grant admits: then it isn't served, so changing windows in an app the
-   * grant doesn't show can't be seen, or counted.
-   */
-  function repeats(row, { clauses, params, visible }) {
-    const before = db.prepare(`
-      SELECT e.*, ${visible.sql} AS visible FROM capture_event e
-      WHERE ${clauses.join(' AND ')} AND e.capture_type = 'activity' AND e.sequence < ? ORDER BY e.sequence DESC LIMIT 1
-    `).get(...visible.params, ...params, row.sequence);
-    return before !== undefined && textFor(before) === textFor(row);
   }
 
   /** A row's text as its grant sees it: for activity in an app it doesn't, the state alone. */

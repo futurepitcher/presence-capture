@@ -35,6 +35,14 @@ public final class Recall {
             );
             CREATE TABLE gone (capture_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, sequence INTEGER NOT NULL);
             CREATE INDEX doc_time ON doc (captured_at);
+            CREATE INDEX doc_activity ON doc (captured_at, sequence) WHERE capture_type = 'activity';
+            -- What the tools answer from. Activity with no app named (excluded, or in an app the grant
+            -- hides) that says the same as the activity before it is left out: it would show each change
+            -- of window there. Worked out when asked, so it holds after a Forget.
+            CREATE VIEW shown AS SELECT * FROM doc WHERE NOT (
+              capture_type = 'activity' AND source_app IS NULL AND content IS (
+                SELECT b.content FROM doc b WHERE b.capture_type = 'activity' AND (b.captured_at, b.sequence) < (doc.captured_at, doc.sequence)
+                ORDER BY b.captured_at DESC, b.sequence DESC LIMIT 1));
             CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
             """)
     }
@@ -158,7 +166,7 @@ public final class Recall {
         let ids = memory.ids("""
             WITH hit AS MATERIALIZED (
               SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
-              FROM words JOIN doc ON doc.capture_id = words.capture_id
+              FROM words JOIN shown AS doc ON doc.capture_id = words.capture_id
               WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ? AND \(Self.inApp)
             ), best AS (
               SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
@@ -171,7 +179,7 @@ public final class Recall {
     /// The newest captures first.
     private func recent(_ args: [String: Any]) throws -> [CanonicalJSON] {
         let app = try app(args)
-        return try serve("recent", "recent", memory.ids("SELECT capture_id FROM doc WHERE \(Self.inApp) ORDER BY sequence DESC LIMIT ?", app, app, try limit(args, 10)))
+        return try serve("recent", "recent", memory.ids("SELECT capture_id FROM shown WHERE \(Self.inApp) ORDER BY sequence DESC LIMIT ?", app, app, try limit(args, 10)))
     }
 
     /// Everything captured between two times (by default the last hour), in the order captured.
@@ -180,7 +188,7 @@ public final class Recall {
         let (app, max, after) = (try app(args), try limit(args, 100), try after(args))
         return try consistent {
             let wanted = memory.ids("""
-                SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) AND \(Self.inApp)
+                SELECT capture_id FROM shown WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) AND \(Self.inApp)
                 ORDER BY captured_at, sequence LIMIT ?
                 """, start, end, after.at, after.sequence, app, app, max + 1)
             let (served, next) = try page("timeline", "\(start)/\(end)", wanted, max)
@@ -199,7 +207,7 @@ public final class Recall {
         let (max, after) = (try limit(args, 100), try after(args))
         return try consistent {
             let wanted = memory.ids("""
-                SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) \(filter)
+                SELECT capture_id FROM shown WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) \(filter)
                 ORDER BY captured_at, sequence LIMIT ?
                 """, start, end, after.at, after.sequence, max + 1)
             let (served, next) = try page("transcript", "\(start)/\(end)/\(which ?? "")", wanted, max)
@@ -217,15 +225,15 @@ public final class Recall {
     private func now() throws -> CanonicalJSON {
         try consistent {
             let session = sessions().last
-            let latest = memory.ids("SELECT capture_id FROM doc WHERE capture_type = 'activity' ORDER BY captured_at DESC, sequence DESC LIMIT 1")
+            let latest = memory.ids("SELECT capture_id FROM shown WHERE capture_type = 'activity' ORDER BY captured_at DESC, sequence DESC LIMIT 1")
             let screen = session.map { session in
                 memory.ids("""
-                    SELECT capture_id FROM doc WHERE capture_type = 'screen_text' AND captured_at >= ? AND captured_at < ?
+                    SELECT capture_id FROM shown WHERE capture_type = 'screen_text' AND captured_at >= ? AND captured_at < ?
                     ORDER BY captured_at DESC, sequence DESC LIMIT 1
                     """, session.startedAt, session.endedAt ?? Self.never)
             } ?? []
             let said = memory.ids("""
-                SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ?
+                SELECT capture_id FROM shown WHERE capture_type = 'audio_transcript' AND captured_at >= ?
                 ORDER BY captured_at DESC, sequence DESC
                 """, CaptureStore.iso(Date().addingTimeInterval(-5 * 60)))
             var wanted: [String] = []
@@ -242,7 +250,7 @@ public final class Recall {
         return try consistent {
             guard let session = sessions().first(where: { $0.id == id }) else { return Answer(Self.result(nil, try serve("session", id, []))) }
             let wanted = memory.ids("""
-                SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at < ? AND (captured_at, sequence) > (?, ?)
+                SELECT capture_id FROM shown WHERE captured_at >= ? AND captured_at < ? AND (captured_at, sequence) > (?, ?)
                 ORDER BY captured_at, sequence LIMIT ?
                 """, session.startedAt, session.endedAt ?? Self.never, after.at, after.sequence, max + 1)
             let (served, next) = try page("session", id, wanted, max)
@@ -266,7 +274,7 @@ public final class Recall {
         return try consistent {
             var wanted: [Sessions.Session] = []
             for session in sessions() where session.startedAt <= end && session.startedAt >= from.at && (session.endedAt.map { $0 > start } ?? true) {
-                let began = memory.rows("SELECT sequence FROM doc WHERE capture_id = ? AND \(Self.inApp)",
+                let began = memory.rows("SELECT sequence FROM shown WHERE capture_id = ? AND \(Self.inApp)",
                                         String(session.id.dropFirst(Self.sessionId.count)), app, app).first?.first as? Int
                 guard let began, session.startedAt > from.at || began > from.sequence else { continue }
                 wanted.append(session)
@@ -296,7 +304,7 @@ public final class Recall {
     }
 
     private func sessions() -> [Sessions.Session] {
-        let activity = memory.rows("SELECT capture_id, captured_at, content FROM doc WHERE capture_type = 'activity' ORDER BY captured_at, sequence").map { row in
+        let activity = memory.rows("SELECT capture_id, captured_at, content FROM shown WHERE capture_type = 'activity' ORDER BY captured_at, sequence").map { row in
             let seen = (row[2] as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
             return Sessions.Activity(id: row[0] as? String ?? "", at: row[1] as? String ?? "", state: seen["state"] as? String ?? "active",
                                      app: seen["app"] as? String, window: seen["window"] as? String, excluded: seen["excluded"] as? Bool ?? false)

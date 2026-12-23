@@ -175,6 +175,14 @@ export function createRecall({ store, grantId }) {
     );
     CREATE TABLE gone (capture_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, sequence INTEGER NOT NULL);
     CREATE INDEX doc_time ON doc (captured_at);
+    CREATE INDEX doc_activity ON doc (captured_at, sequence) WHERE capture_type = 'activity';
+    -- What the tools answer from. Activity with no app named (excluded, or in an app the grant
+    -- hides) that says the same as the activity before it is left out: it would show each change of
+    -- window there. Worked out when asked, so it holds after a Forget.
+    CREATE VIEW shown AS SELECT * FROM doc WHERE NOT (
+      capture_type = 'activity' AND source_app IS NULL AND content IS (
+        SELECT b.content FROM doc b WHERE b.capture_type = 'activity' AND (b.captured_at, b.sequence) < (doc.captured_at, doc.sequence)
+        ORDER BY b.captured_at DESC, b.sequence DESC LIMIT 1));
     CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
   `);
   let afterSequence = 0;
@@ -291,7 +299,7 @@ export function createRecall({ store, grantId }) {
   }
 
   function sessions() {
-    const activity = memory.prepare("SELECT capture_id, captured_at, content FROM doc WHERE capture_type = 'activity' ORDER BY captured_at, sequence")
+    const activity = memory.prepare("SELECT capture_id, captured_at, content FROM shown WHERE capture_type = 'activity' ORDER BY captured_at, sequence")
       .all()
       .map((r) => {
         let seen = {};
@@ -316,7 +324,7 @@ export function createRecall({ store, grantId }) {
       const rows = memory.prepare(`
         WITH hit AS MATERIALIZED (
           SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
-          FROM words JOIN doc ON doc.capture_id = words.capture_id
+          FROM words JOIN shown AS doc ON doc.capture_id = words.capture_id
           WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ? ${only.clause}
         ), best AS (
           SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
@@ -329,7 +337,7 @@ export function createRecall({ store, grantId }) {
     /** The newest captures first. */
     recent({ app, limit } = {}) {
       const only = inApp(appArg(app));
-      const rows = memory.prepare(`SELECT capture_id FROM doc WHERE 1 ${only.clause} ORDER BY sequence DESC LIMIT ?`).all(...only.params, limitArg(limit, 10));
+      const rows = memory.prepare(`SELECT capture_id FROM shown WHERE 1 ${only.clause} ORDER BY sequence DESC LIMIT ?`).all(...only.params, limitArg(limit, 10));
       return { answer: serve('recent', 'recent', ids(rows)) };
     },
 
@@ -342,7 +350,7 @@ export function createRecall({ store, grantId }) {
       const position = afterArg(after);
       return consistent(() => {
         const rows = memory.prepare(`
-          SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${only.clause}
+          SELECT capture_id FROM shown WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${only.clause}
           ORDER BY captured_at, sequence LIMIT ?
         `).all(start, end, ...position, ...only.params, max + 1);
         const { served, next } = page('timeline', `${start}/${end}`, rows, max);
@@ -361,7 +369,7 @@ export function createRecall({ store, grantId }) {
       const position = afterArg(after);
       return consistent(() => {
         const rows = memory.prepare(`
-          SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${which}
+          SELECT capture_id FROM shown WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${which}
           ORDER BY captured_at, sequence LIMIT ?
         `).all(start, end, ...position, max + 1);
         const { served, next } = page('transcript', `${start}/${end}/${device ?? ''}`, rows, max);
@@ -379,13 +387,13 @@ export function createRecall({ store, grantId }) {
       return consistent(() => {
         const session = sessions().at(-1) ?? null;
         const end = session?.ended_at ?? '9999-12-31T23:59:59.999Z';
-        const latest = memory.prepare("SELECT capture_id FROM doc WHERE capture_type = 'activity' ORDER BY captured_at DESC, sequence DESC LIMIT 1").get();
+        const latest = memory.prepare("SELECT capture_id FROM shown WHERE capture_type = 'activity' ORDER BY captured_at DESC, sequence DESC LIMIT 1").get();
         const screen = memory.prepare(`
-          SELECT capture_id FROM doc WHERE capture_type = 'screen_text' AND captured_at >= ? AND captured_at < ?
+          SELECT capture_id FROM shown WHERE capture_type = 'screen_text' AND captured_at >= ? AND captured_at < ?
           ORDER BY captured_at DESC, sequence DESC LIMIT 1
         `).get(session?.started_at ?? '9999-12-31T23:59:59.999Z', end);
         const said = memory.prepare(`
-          SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ?
+          SELECT capture_id FROM shown WHERE capture_type = 'audio_transcript' AND captured_at >= ?
           ORDER BY captured_at DESC, sequence DESC
         `).all(new Date(Date.now() - 5 * 60_000).toISOString());
         // With no session yet (only idle or locked time so far), the latest activity still says so.
@@ -406,7 +414,7 @@ export function createRecall({ store, grantId }) {
         const session = sessions().find((s) => s.id === id) ?? null;
         if (!session) return { answer: { session: null, envelopes: serve('session', id, []) } };
         const rows = memory.prepare(`
-          SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at < ? AND (captured_at, sequence) > (?, ?)
+          SELECT capture_id FROM shown WHERE captured_at >= ? AND captured_at < ? AND (captured_at, sequence) > (?, ?)
           ORDER BY captured_at, sequence LIMIT ?
         `).all(session.started_at, session.ended_at ?? '9999-12-31T23:59:59.999Z', ...start, max + 1);
         const { served, next } = page('session', id, rows, max);
@@ -427,7 +435,7 @@ export function createRecall({ store, grantId }) {
       if (after != null && (typeof after !== 'string' || !after.startsWith(SESSION_ID))) throw new RangeError('after must be a session id');
       const [afterAt, afterSequence] = afterArg(after?.slice(SESSION_ID.length));
       return consistent(() => {
-        const first = memory.prepare(`SELECT sequence FROM doc WHERE capture_id = ? ${only.clause}`);
+        const first = memory.prepare(`SELECT sequence FROM shown WHERE capture_id = ? ${only.clause}`);
         const wanted = sessions().filter((s) => {
           if (s.started_at > end || (s.ended_at !== null && s.ended_at <= start) || s.started_at < afterAt) return false;
           const began = first.get(s.id.slice(SESSION_ID.length), ...only.params);

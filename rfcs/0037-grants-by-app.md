@@ -28,8 +28,11 @@ As [SCHEMA.md](../docs/spec/SCHEMA.md) states it, under `grant_record`. In short
 - `hidden_apps` defaults to `[]`, and wins over `apps`. A capture with no
   `source_app` isn't hidden, since nothing says where it came from.
 - An `activity` capture they don't admit is served **withheld**: when, and
-  whether active, idle or locked, but no app, window or address. One that says the
-  same as the activity before it isn't served, so window changes don't show.
+  whether active, idle or locked, but no app, window or address.
+- The MCP server leaves out a withheld capture that says the same as the activity
+  before it, so changing windows there doesn't show in an answer. The store serves
+  them all: which one is the first can change with a Forget, and only the reader
+  can work it out anew.
 
 Every read goes through this, in the store, below any tool: by sequence, by id,
 and a projection's outputs. A withheld capture's outputs are not served.
