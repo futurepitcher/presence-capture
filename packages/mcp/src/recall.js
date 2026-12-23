@@ -23,14 +23,22 @@ const WORD = /[\p{L}\p{N}]+/gu;
 const SESSION_ID = 'ses_';
 
 /** How much of two screens' words must be the same for them to be one screen seen twice. */
-const SAME_SCREEN = 0.8;
-/** How many different screens of an app are remembered, to tell a new one from one of them. */
+const SAME_SCREEN = 0.9;
+/** How many different screens of an app, or of a page, are remembered, to tell a new one from one of them. */
 const SCREENS_REMEMBERED = 4;
 
-/** A screen's words, for telling whether it's one seen before: without those that are only digits, so a clock or a counter that ticked doesn't make a new screen. */
-const screenWords = (text) => new Set((text.match(WORD) ?? []).filter((w) => /\p{L}/u.test(w)));
+/** A screen's words, for telling whether it's one seen before: without the numbers of a time (10:42), so a clock that ticked doesn't make a new screen. */
+function screenWords(text) {
+  const words = new Set();
+  for (const { 0: word, index } of text.matchAll(WORD)) {
+    const ofATime = /^\p{N}+$/u.test(word)
+      && (/^:\p{N}/u.test(text.slice(index + word.length, index + word.length + 3)) || /\p{N}:$/u.test(text.slice(Math.max(0, index - 3), index)));
+    if (!ofATime) words.add(word);
+  }
+  return words;
+}
 
-/** Whether two screens' words are mostly the same: those in both, of those in either. */
+/** Whether two screens' words are nearly the same: those in both, of those in either. */
 function sameScreen(a, b) {
   const [small, large] = a.size < b.size ? [a, b] : [b, a];
   if (small.size === 0 || small.size < SAME_SCREEN * large.size) return false;
@@ -151,9 +159,9 @@ export function createRecall({ store, grantId }) {
   let afterRevocation = 0;
 
   /**
-   * The screens lately seen in each app: the first capture of each, when it was made, and its words.
-   * A window whose clock ticks, or whose text grows, is captured again and again; each capture is
-   * the screen of the first it's mostly the same as, made within the hour before it.
+   * The screens lately seen in each app, at each address: the first capture of each, when it was
+   * made, and its words. A window whose clock ticks, or whose text grows, is captured again and
+   * again; each capture is the screen of the first it's nearly the same as, made within an hour of it.
    */
   const screens = new Map();
 
@@ -161,11 +169,12 @@ export function createRecall({ store, grantId }) {
   function screenOf(p, content) {
     if (p.capture_type !== 'screen_text' || !content) return p.capture_id;
     const words = screenWords(content);
-    const seen = screens.get(p.source_app) ?? [];
+    const place = `${p.source_app ?? ''}\n${p.source_url ?? ''}`;
+    const seen = screens.get(place) ?? [];
     const at = Date.parse(p.captured_at);
     const match = seen.find((s) => Math.abs(at - s.at) <= HOUR && sameScreen(s.words, words));
     if (match) return match.id;
-    screens.set(p.source_app, [{ id: p.capture_id, at, words }, ...seen].slice(0, SCREENS_REMEMBERED));
+    screens.set(place, [{ id: p.capture_id, at, words }, ...seen].slice(0, SCREENS_REMEMBERED));
     return p.capture_id;
   }
 
@@ -217,7 +226,7 @@ export function createRecall({ store, grantId }) {
     // The words of a revoked screen go too: nothing of it stays in memory.
     if (revoked.length > 0) {
       const gone = new Set(revoked.map((r) => r.capture_id));
-      for (const [app, seen] of screens) screens.set(app, seen.filter((s) => !gone.has(s.id)));
+      for (const [place, seen] of screens) screens.set(place, seen.filter((s) => !gone.has(s.id)));
     }
     afterRevocation = Math.max(afterRevocation, through);
   }

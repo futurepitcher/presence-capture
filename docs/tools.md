@@ -179,8 +179,9 @@ capture matches if it holds any one of them, in any case. Words match whole:
 `speech` doesn't find `SpeechAnalyzer`. Better matches come first, and newer
 captures win ties. A window is captured again whenever its image changes, so one
 screen can be in the store many times. `search` answers with the best match of
-them alone: captures of one app, within an hour of the first, that share at
-least 80% of their words, numbers aside. `timeline` and `session` have them
+them alone: captures of one app, at one address if it's a page, within an hour
+of the first, that share at least 90% of their words, the time on a clock
+aside. `timeline` and `session` have them
 all. A query with no words returns `[]`. It matches words, not
 meaning, so search for the words the screen would have shown.
 

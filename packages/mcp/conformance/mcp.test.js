@@ -265,12 +265,16 @@ test('recall: a screen captured many times is one search result, and all of its 
       ['standard', 'Release party: cake at five on the roof', at(30)],
       // The same words in another app are another thing the person saw.
       ['standard', page(20), { sourceApp: 'com.apple.Notes', capturedAt: ago(20) }],
+      // One form, filled in twice: two things, however alike.
+      ...['1042', '1043'].map((n) => ['standard', `Invoice ${n} for the release party, due friday`, { sourceApp: 'com.apple.Numbers', capturedAt: ago(15) }]),
+      // The same words at two addresses are two pages.
+      ...['a', 'b'].map((n) => ['standard', page(1), { sourceApp: 'org.mozilla.firefox', sourceUrl: `https://example.com/${n}`, capturedAt: ago(12) }]),
       // Read again well after: when it was seen is part of the answer.
       ['standard', page(30), { sourceApp: 'com.apple.Safari', capturedAt: ago(-120) }],
     ],
   }, async ({ rpc }) => {
-    const found = envelopesFrom(await call(rpc, 'search', { query: 'release', limit: 10 })).map((e) => e.presence_capture_untrusted);
-    assert.equal(found.length, 4, 'a screen captured again and again filled the results');
+    const found = envelopesFrom(await call(rpc, 'search', { query: 'release', limit: 20 })).map((e) => e.presence_capture_untrusted);
+    assert.equal(found.length, 8, 'a screen captured again and again filled the results');
     assert.ok(found.some((e) => e.content.startsWith('Release party')), 'repeats of one screen crowded out another');
     assert.equal(found.filter((e) => e.provenance.source_app === 'com.apple.Notes').length, 1);
     // Of the repeats, the one that answers best: a word only one of them holds still finds it.
@@ -280,7 +284,7 @@ test('recall: a screen captured many times is one search result, and all of its 
 });
 
 test('recall: when the capture that showed a screen first is revoked, the rest of them are still found', () => {
-  const page = (n) => `Quarterly plan for the garden: compost, seeds, a second bed, the fence and the gate ${n}`;
+  const page = (n) => `Quarterly plan for the garden: compost, seeds, a second bed, the fence and the gate 9:0${n}`;
   return withServer({
     seed: [['standard', page(1), { capturedAt: ago(9) }], ['standard', page(2), { capturedAt: ago(8) }]],
   }, async ({ rpc, admin }) => {

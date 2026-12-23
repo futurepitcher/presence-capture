@@ -56,10 +56,12 @@ starts a quarter of its length before the first word of the query in the text,
 moved so that it lies within the text. No envelope is dropped.
 
 **`search`** gives one capture of each screen, the best match. A `screen_text`
-capture is of an earlier capture's screen when they're from one app, within an
-hour, and the words in both are at least 80% of the words in either (runs of
-letters and digits, those with no letter left out). The earlier capture is one of
-the last four that began a screen in that app.
+capture is of an earlier capture's screen when they have the same `source_app` and
+`source_url`, are within an hour, and the words in both are at least 90% of the
+words in either. Words are runs of letters and digits, without the numbers of a
+time: a run of digits alone with a colon and a digit after it, or a digit and a
+colon before it. The earlier capture is one of the last four that began a screen
+there.
 
 ## Conformance
 

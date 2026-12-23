@@ -22,7 +22,7 @@ public final class Recall {
     private var afterSequence = 0
     private var afterRevocation = 0
     /// The screens lately seen in each app: a window whose clock ticks, or whose text grows, is captured
-    /// again and again, and each capture is the screen of the first it's mostly the same as.
+    /// again and again, and each capture is the screen of the first it's nearly the same as.
     private var screens = SeenScreens()
 
     public init(store: CaptureStore, grantId: String) {
@@ -96,7 +96,7 @@ public final class Recall {
                 let (at, type) = (provenance["captured_at"] as? String ?? "", provenance["capture_type"] as? String ?? "")
                 let app = provenance["source_app"] as? String
                 var screen = id
-                if type == "screen_text", let content, !content.isEmpty { screen = screens.screen(of: id, app: app, at: at, text: content) }
+                if type == "screen_text", let content, !content.isEmpty { screen = screens.screen(of: id, app: app, url: provenance["source_url"] as? String, at: at, text: content) }
                 memory.run("""
                     INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (capture_id) DO NOTHING
