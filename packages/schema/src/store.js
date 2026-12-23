@@ -748,12 +748,17 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     });
   }
 
-  /** What the grant admits, in sequence order, with its text, up to its cap. */
-  function read(grantId, { tool, query = '', contains = null, limit = null, afterSequence = null }) {
+  /**
+   * What the grant admits, in sequence order, with its text, up to its cap: all of it, or what was
+   * captured at or after `capturedFrom` and before `capturedBefore` (times as the store writes them).
+   */
+  function read(grantId, { tool, query = '', contains = null, limit = null, afterSequence = null, capturedFrom = null, capturedBefore = null }) {
     checkLimit(limit);
     return twoPhase(grantId, (grant) => {
       const { clauses, params, visible } = admits(grant, { withhold: true });
       if (afterSequence != null) { clauses.push('e.sequence > ?'); params.push(afterSequence); }
+      if (capturedFrom != null) { clauses.push('+e.captured_at >= ?'); params.push(capturedFrom); }
+      if (capturedBefore != null) { clauses.push('+e.captured_at < ?'); params.push(capturedBefore); }
       // Content is sealed, so `contains` is matched after unsealing, and only
       // rows the grant already admits are ever unsealed. Case-insensitive, as
       // the LIKE it replaces was for ASCII.
@@ -850,7 +855,9 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     const clauses = ['e.capture_id NOT IN (SELECT capture_id FROM revoked_capture)'];
     const params = [];
 
-    clauses.push(`e.privacy_level IN (${levels.map(() => '?').join(',')})`);
+    // The + (here and in read) keeps SQLite off the index on this column: a long read comes a page
+    // at a time in sequence order, and finding the rows another way would sort them all for each page.
+    clauses.push(`+e.privacy_level IN (${levels.map(() => '?').join(',')})`);
     params.push(...levels);
 
     if (!types.includes('*')) {

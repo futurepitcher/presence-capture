@@ -6,6 +6,8 @@ import SQLite3
 /// outside the store's directory, where no revocation reaches it.
 public final class MemoryIndex {
     private var db: OpaquePointer?
+    /// Statements kept to run again: a long history is taken in with the same few, thousands of times.
+    private var prepared: [String: OpaquePointer] = [:]
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     public init() {
@@ -15,7 +17,10 @@ public final class MemoryIndex {
         exec("PRAGMA secure_delete = ON")
     }
 
-    deinit { sqlite3_close(db) }
+    deinit {
+        for statement in prepared.values { sqlite3_finalize(statement) }
+        sqlite3_close(db)
+    }
 
     public func exec(_ sql: String) {
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { fatalError("in-memory index: \(String(cString: sqlite3_errmsg(db)))") }
@@ -33,11 +38,21 @@ public final class MemoryIndex {
         query(sql, values)
     }
 
+    private func prepare(_ sql: String) -> OpaquePointer {
+        if let statement = prepared[sql] { return statement }
+        var made: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &made, nil) == SQLITE_OK, let statement = made else { fatalError("in-memory index: \(String(cString: sqlite3_errmsg(db)))") }
+        prepared[sql] = statement
+        return statement
+    }
+
     /// Named apart from the variadic ones: an array passed there would bind as a single value.
     private func query(_ sql: String, _ values: [Any?]) -> [[Any?]] {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { fatalError("in-memory index: \(String(cString: sqlite3_errmsg(db)))") }
-        defer { sqlite3_finalize(statement) }
+        let statement = prepare(sql)
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         for (index, value) in values.enumerated() {
             let position = Int32(index + 1)
             switch value {

@@ -84,9 +84,14 @@ public struct ReadRequest: Sendable {
     public var contains: String?
     public var limit: Int?
     public var afterSequence: Int?
+    /// Only what was captured at or after the one and before the other: times as the store writes them.
+    public var capturedFrom: String?
+    public var capturedBefore: String?
 
-    public init(tool: String, query: String = "", contains: String? = nil, limit: Int? = nil, afterSequence: Int? = nil) {
+    public init(tool: String, query: String = "", contains: String? = nil, limit: Int? = nil, afterSequence: Int? = nil,
+                capturedFrom: String? = nil, capturedBefore: String? = nil) {
         (self.tool, self.query, self.contains, self.limit, self.afterSequence) = (tool, query, contains, limit, afterSequence)
+        (self.capturedFrom, self.capturedBefore) = (capturedFrom, capturedBefore)
     }
 }
 
@@ -129,6 +134,17 @@ extension CaptureStore {
         try lock.withLock { try rows("SELECT COALESCE(MAX(sequence), 0) FROM capture_event").first?.int(0) ?? 0 }
     }
 
+    /// The time up to which this grant could read now: the newest capture's, or sooner when that's in the
+    /// future or after the grant's own span. A time, never content.
+    public func newest(for grantId: String) throws -> String {
+        try lock.withLock {
+            let now = Self.iso(Date())
+            return try rows("""
+                SELECT MIN(?, COALESCE((SELECT MAX(captured_at) FROM capture_event), ?), COALESCE((SELECT time_to FROM grant_record WHERE grant_id = ?), ?))
+                """, now, now, grantId, now).first?.text(0) ?? now
+        }
+    }
+
     /// Where each of these captures came from (its `source`): metadata, never content, for a reader
     /// indexing captures its grant has already let it read.
     public func sources(of captureIds: [String]) throws -> [String: String] {
@@ -139,6 +155,11 @@ extension CaptureStore {
             }
             return out
         }
+    }
+
+    /// How far revocation has got: its highest sequence, a number.
+    public func latestRevocation() throws -> Int {
+        try lock.withLock { try rows("SELECT COALESCE(MAX(sequence), 0) FROM revocation").first?.int(0) ?? 0 }
     }
 
     /// How far revocation has got (its highest sequence), and the captures revoked by revocations after
@@ -173,6 +194,8 @@ extension CaptureStore {
         try twoPhase(grantId: grantId, tool: request.tool, query: request.query, contains: request.contains) { grant in
             var (clauses, params, visible) = try admits(grant, withhold: true)
             if let after = request.afterSequence { clauses.append("e.sequence > ?"); params.append(after) }
+            if let from = request.capturedFrom { clauses.append("+e.captured_at >= ?"); params.append(from) }
+            if let before = request.capturedBefore { clauses.append("+e.captured_at < ?"); params.append(before) }
             let maximum = grant.int(9)
             let cap = min(request.limit ?? maximum, maximum)
             let needle = request.contains?.lowercased()
@@ -339,7 +362,9 @@ extension CaptureStore {
             clauses.append("\(column) IN (\(Array(repeating: "?", count: values.count).joined(separator: ",")))")
             params += values
         }
-        among("e.privacy_level", levels)
+        // The + (here and in read) keeps SQLite off the index on this column: a long read comes a page at
+        // a time in sequence order, and finding the rows another way would sort them all for each page.
+        among("+e.privacy_level", levels)
         if !types.contains("*") { among("e.capture_type", types) }
         if !domains.contains("*") { among("e.classification", domains) }
         if !sources.contains("*") { among("e.source", sources) }

@@ -414,6 +414,89 @@ test('recall: a page with no from goes on from where the last ended, not from an
   assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { after, from: ago(75) }))), ['note 3', 'note 4']);
 }));
 
+// A long history is read only as far back as a question needs.
+const days = (n) => ago(n * 24 * 60);
+/** Every capture the egress log says was read, by any tool or into memory. */
+const everRead = (admin) => new Set(admin.verifyEgressChain().ok && admin.db.prepare('SELECT capture_ids FROM egress_record').all().flatMap((r) => JSON.parse(r.capture_ids)));
+
+test('recall: search and recent look back 30 days from the newest capture and say so, and further when asked', () => withServer({
+  seed: [
+    ['standard', 'the boat quote, from spring', { capturedAt: days(200) }],
+    ['standard', 'the boat quote, from last week', { capturedAt: days(47) }],
+    ['standard', 'the newest note', { capturedAt: days(40) }],
+  ],
+}, async ({ rpc, admin }) => {
+  const [spring] = admin.db.prepare('SELECT capture_id FROM capture_event ORDER BY sequence').all().map((r) => r.capture_id);
+  const near = await call(rpc, 'search', { query: 'boat' });
+  assert.deepEqual(ids(envelopesFrom(near)), ['the boat quote, from last week']);
+  assert.match(near.result.content[1]?.text ?? '', /looked back to \d{4}-\d\d-\d\dT.* set to an earlier time/, 'an answer that stopped at 30 days does not say so');
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'recent'))), ['the newest note', 'the boat quote, from last week']);
+  assert.equal((await call(rpc, 'recent', { limit: 2 })).result.content.length, 1, 'as many as were asked for, and still a note on what was not');
+  assert.ok(!everRead(admin).has(spring), 'a capture no question needed was read');
+
+  const far = await call(rpc, 'search', { query: 'boat', from: days(365) });
+  assert.deepEqual(new Set(ids(envelopesFrom(far))), new Set(['the boat quote, from last week', 'the boat quote, from spring']));
+  assert.equal(far.result.content.length, 1);
+  assert.ok(everRead(admin).has(spring));
+  // What was read for that question doesn't widen the next.
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'boat' }))), ['the boat quote, from last week']);
+
+  admin.revoke({ scopeKind: 'capture', scopeValue: spring });
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'spring', from: days(365) }))), [], 'a capture read from further back outlived its Forget');
+}));
+
+test('recall: a grant for a time long past is searched there, and a capture dated in the future hides nothing', () => withServer({
+  grant: { timeTo: days(100) },
+  seed: [
+    ['standard', 'an old note', { capturedAt: days(110) }],
+    ['standard', 'a new note', { capturedAt: days(1) }],
+    ['standard', 'a note by a wrong clock', { capturedAt: '2098-01-01T00:00:00.000Z' }],
+  ],
+}, async ({ rpc }) => {
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'note' }))), ['an old note']);
+}));
+
+test('recall: a history imported after the server started is found where it belongs, and is not what is recent', () => withServer({
+  seed: [['standard', 'a note from today', { capturedAt: ago(5) }]],
+}, async ({ rpc, admin }) => {
+  assert.equal(envelopesFrom(await call(rpc, 'recent')).length, 1);
+  for (const n of [90, 60, 10]) {
+    admin.appendCapture({ captureType: 'screen_text', source: 'screen', privacyLevel: 'standard', contentText: `a note imported, ${n} days old`, capturedAt: days(n) });
+  }
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'recent'))), ['a note imported, 10 days old', 'a note from today']);
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { from: days(91), to: days(59) }))), ['a note imported, 90 days old', 'a note imported, 60 days old']);
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'imported', from: days(75) }))).sort(), ['a note imported, 10 days old', 'a note imported, 60 days old']);
+}));
+
+test('recall: a session from long ago is whole, and opens by its id in a server just started', async () => {
+  // One window for three days, with something from it each 20 hours, then another.
+  const seed = [
+    activity(80 * 24 * 60, 'Mail', 'Inbox'),
+    ...[0, 20, 40, 60].map((hours) => activity(79 * 24 * 60 - hours * 60, 'Xcode', 'app')),
+    activity(76 * 24 * 60, 'Mail', 'Inbox'),
+    ['standard', 'mail on screen', { capturedAt: ago(76 * 24 * 60 - 1) }],
+    activity(75 * 24 * 60, 'Notes', 'Plan'),
+  ];
+  const span = { from: days(76.4), to: days(75.5) };
+  await withServer({ seed }, async ({ rpc, admin }) => {
+    const { sessions, envelopes } = resultOf(await call(rpc, 'sessions', span));
+    assert.deepEqual(windows({ envelopes }), ['app', 'Inbox']);
+    const first = admin.db.prepare('SELECT capture_id FROM capture_event ORDER BY sequence LIMIT 1 OFFSET 1').get().capture_id;
+    assert.equal(sessions[0].id, `ses_${first}`, 'a session was cut where memory began');
+  });
+  await withServer({ seed }, async ({ rpc, admin }) => {
+    const id = admin.db.prepare('SELECT capture_id FROM capture_event ORDER BY sequence LIMIT 1 OFFSET 5').get().capture_id;
+    const opened = resultOf(await call(rpc, 'session', { id: `ses_${id}` }));
+    assert.equal(opened.session?.id, `ses_${id}`);
+    assert.ok(ids(opened.envelopes).includes('mail on screen'));
+  });
+  await withServer({ seed }, async ({ rpc, admin }) => {
+    const id = admin.db.prepare('SELECT capture_id FROM capture_event ORDER BY sequence LIMIT 1 OFFSET 5').get().capture_id;
+    const next = envelopesFrom(await call(rpc, 'timeline', { after: id, to: days(74) }));
+    assert.equal(next.length, 2, 'a page did not go on from a capture read before the server was last started');
+  });
+});
+
 test('recall: a word found without its accents is where the text is cut to', () => withServer({
   seed: [['standard', `${'filler '.repeat(40)}the r\u00e9sum\u00e9 is here${' filler'.repeat(40)}`]],
 }, async ({ rpc }) => {

@@ -15,6 +15,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { sessionsOf } from '@presence-capture/schema';
 
 const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** How far back `search` and `recent` look when no time is given. */
+const LOOK_BACK = 30 * DAY;
+const YEAR_ZERO = Date.parse('0000-01-01T00:00:00.000Z');
 
 /** A word: letters and digits, as the index splits text. */
 const WORD = /[\p{L}\p{N}]+/gu;
@@ -73,11 +77,14 @@ function timeArg(value, name, fallback) {
 
 /**
  * `from`, by default so many hours before `end`. A page that goes on from the
- * last starts where that ended: an hour before now has moved on since, and
- * would skip some.
+ * last starts where that ended (`position`): an hour before now has moved on
+ * since, and would skip some.
  */
-const startArg = (from, end, hours, after) =>
-  timeArg(from, 'from', after == null ? new Date(Date.parse(end) - hours * HOUR).toISOString() : '0000-01-01T00:00:00.000Z');
+const startArg = (from, end, hours, position) =>
+  timeArg(from, 'from', position[0] === '' ? before(end, hours * HOUR) : position[0]);
+
+/** A time so many milliseconds before another, as the store writes times. */
+const before = (time, ms) => new Date(Math.max(Date.parse(time) - ms, YEAR_ZERO)).toISOString();
 
 /** Part of an app's name to look for; null for every app. */
 function appArg(value) {
@@ -157,12 +164,15 @@ export function openMemory() {
 }
 
 /**
- * Drops these captures' words from the index. FTS5 only marks a deleted row's
- * words as gone until its index is merged, so it's merged now.
+ * Drops the words of these rows from the index. By their row: by anything else, FTS5 reads the whole
+ * index for each. It only marks a deleted row's words as gone until its index is merged, so it's
+ * merged now.
  */
-export function forgetWords(memory, captureIds) {
-  const drop = memory.prepare('DELETE FROM words WHERE capture_id = ?');
-  for (const id of captureIds) drop.run(id);
+export function forgetWords(memory, rows) {
+  const drop = memory.prepare('DELETE FROM words WHERE rowid = ?');
+  memory.exec('BEGIN');
+  for (const row of rows) drop.run(row);
+  memory.exec('COMMIT');
   memory.exec("INSERT INTO words (words) VALUES ('optimize')");
 }
 
@@ -179,24 +189,27 @@ export function createRecall({ store, grantId }) {
     -- What the tools answer from. Activity with no app named (excluded, or in an app the grant
     -- hides) that says the same as the activity before it is left out: it would show each change of
     -- window there. Worked out when asked, so it holds after a Forget.
-    CREATE VIEW shown AS SELECT * FROM doc WHERE NOT (
+    CREATE VIEW shown AS SELECT rowid AS row, * FROM doc WHERE NOT (
       capture_type = 'activity' AND source_app IS NULL AND content IS (
         SELECT b.content FROM doc b WHERE b.capture_type = 'activity' AND (b.captured_at, b.sequence) < (doc.captured_at, doc.sequence)
         ORDER BY b.captured_at DESC, b.sequence DESC LIMIT 1));
-    CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
+    -- A capture's words are in the row its doc is in.
+    CREATE VIRTUAL TABLE words USING fts5(content);
   `);
   let afterSequence = 0;
   let afterRevocation = 0;
+  /** Memory holds what was captured from this time on; null before anything is read. */
+  let loadedFrom = null;
 
   /**
    * The screens lately seen in each app, at each address: the first capture of each, when it was
    * made, and its words. A window whose clock ticks, or whose text grows, is captured again and
    * again; each capture is the screen of the first it's nearly the same as, made within an hour of it.
    */
-  const screens = new Map();
+  const latestScreens = new Map();
 
   /** The screen a capture shows: the id of the first capture of it, which is its own when it's new. */
-  function screenOf(p, content) {
+  function screenOf(p, content, screens) {
     if (p.capture_type !== 'screen_text' || !content) return p.capture_id;
     const words = screenWords(content);
     const place = `${p.source_app ?? ''}\n${p.source_url ?? ''}`;
@@ -210,9 +223,8 @@ export function createRecall({ store, grantId }) {
 
   const reader = () => store.createReader(grantId);
 
-  /** New captures the grant admits, and revocations since the last look. */
-  function refresh() {
-    const latest = store.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS s FROM capture_event').get().s;
+  /** Takes a page of what the grant admits into memory. In one transaction: FTS5 writes a segment for each. */
+  function remember(page, screens) {
     const insertDoc = memory.prepare(`
       INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (capture_id) DO NOTHING
@@ -220,15 +232,57 @@ export function createRecall({ store, grantId }) {
     // Where each capture came from (the envelope doesn't say): dictation is the microphone too,
     // though its source_app is the app it was typed into.
     const sourceOf = store.db.prepare('SELECT source FROM capture_event WHERE capture_id = ?');
-    const insertWords = memory.prepare('INSERT INTO words (capture_id, content) VALUES (?, ?)');
-    while (afterSequence < latest) {
-      const page = reader().read({ tool: 'index', query: 'index', afterSequence });
-      if (page.length === 0) break;
-      for (const { presence_capture_untrusted: { provenance: p, content } } of page) {
-        insertDoc.run(p.capture_id, p.sequence, p.captured_at, p.capture_type, sourceOf.get(p.capture_id)?.source ?? null, p.source_app, content, screenOf(p, content));
-        if (content) insertWords.run(p.capture_id, content);
-        afterSequence = Math.max(afterSequence, p.sequence);
+    const insertWords = memory.prepare('INSERT INTO words (rowid, content) VALUES (?, ?)');
+    memory.exec('BEGIN');
+    for (const { presence_capture_untrusted: { provenance: p, content } } of page) {
+      const { lastInsertRowid: row, changes } = insertDoc.run(p.capture_id, p.sequence, p.captured_at, p.capture_type, sourceOf.get(p.capture_id)?.source ?? null, p.source_app, content, screenOf(p, content, screens));
+      if (content && changes > 0) insertWords.run(row, content);
+    }
+    memory.exec('COMMIT');
+  }
+
+  const revocations = () => store.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS s FROM revocation').get().s;
+
+  /** The next page of captures to remember. Empty only when none are left, not when all of a page was revoked as it was read. */
+  function pageOf(request) {
+    for (;;) {
+      const revoked = revocations();
+      const page = reader().read({ tool: 'index', query: 'index', ...request });
+      if (page.length > 0 || revocations() === revoked) return page;
+    }
+  }
+
+  /**
+   * Brings memory up to date: what was captured from `from` on (and from as far back as was asked
+   * for before), as the grant admits it, and revocations since the last look. Only as much as a
+   * question needs is read: a year unsealed for each agent that starts takes a while, and the egress
+   * log names every capture read.
+   */
+  function refresh(from = loadedFrom) {
+    if (loadedFrom === null && from !== null) {
+      // What was revoked by now is never read, however long the list: only what's revoked from here on can be in memory.
+      afterRevocation = revocations();
+      loadedFrom = from;
+    }
+    if (from !== null && from < loadedFrom) {
+      // Further back, up to what memory has: anything newer in sequence is read below.
+      const screens = new Map();
+      for (let after = 0; after < afterSequence;) {
+        const page = pageOf({ afterSequence: after, capturedFrom: from, capturedBefore: loadedFrom });
+        const older = page.filter((e) => e.presence_capture_untrusted.provenance.sequence <= afterSequence);
+        if (older.length === 0) break;
+        remember(older, screens);
+        after = older.at(-1).presence_capture_untrusted.provenance.sequence;
       }
+      loadedFrom = from;
+    }
+    // With nothing asked for yet, there's nothing to bring up to date.
+    const latest = loadedFrom === null ? 0 : store.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS s FROM capture_event').get().s;
+    while (afterSequence < latest) {
+      const page = pageOf({ afterSequence, capturedFrom: loadedFrom });
+      remember(page, latestScreens);
+      // None left: what's between is older than memory goes, or not the grant's to read.
+      afterSequence = page.at(-1)?.presence_capture_untrusted.provenance.sequence ?? latest;
     }
     // Every revocation since the last look, one that revoked nothing new
     // included, and what they revoked, read together: the cursor moves past
@@ -237,7 +291,7 @@ export function createRecall({ store, grantId }) {
     let through;
     let revoked;
     try {
-      through = store.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS s FROM revocation').get().s;
+      through = revocations();
       revoked = store.db.prepare(`
         SELECT rc.capture_id FROM revoked_capture rc JOIN revocation r USING (revocation_id)
         WHERE r.sequence > ? AND r.sequence <= ?
@@ -247,18 +301,48 @@ export function createRecall({ store, grantId }) {
       store.db.exec('ROLLBACK');
       throw err;
     }
-    for (const { capture_id: id } of revoked) {
+    // Some may be of captures memory never had.
+    const rowOf = memory.prepare('SELECT rowid AS row FROM doc WHERE capture_id = ?');
+    const held = revoked.map((r) => ({ id: r.capture_id, row: rowOf.get(r.capture_id)?.row })).filter((r) => r.row !== undefined);
+    for (const { id } of held) {
       // Where it was, never what: a reader paging through a day goes on from a capture forgotten since.
       memory.prepare('INSERT OR IGNORE INTO gone SELECT capture_id, captured_at, sequence FROM doc WHERE capture_id = ?').run(id);
       memory.prepare('DELETE FROM doc WHERE capture_id = ?').run(id);
     }
-    if (revoked.length > 0) {
-      forgetWords(memory, revoked.map((r) => r.capture_id));
+    if (held.length > 0) {
+      forgetWords(memory, held.map((r) => r.row));
       // And a screen's words, remembered besides: nothing of them stays in memory.
-      const gone = new Set(revoked.map((r) => r.capture_id));
-      for (const [place, seen] of screens) screens.set(place, seen.filter((s) => !gone.has(s.id)));
+      const gone = new Set(held.map((r) => r.id));
+      for (const [place, seen] of latestScreens) latestScreens.set(place, seen.filter((s) => !gone.has(s.id)));
     }
     afterRevocation = Math.max(afterRevocation, through);
+  }
+
+  /** Memory from `start` on, and a day before it, which says what was already on the screen, and under way, by then. */
+  const reach = (start) => refresh(before(start, DAY));
+
+  /** As `reach`, and the whole of the session under way at `start`, however long before it began. */
+  function reachSession(start) {
+    reach(start);
+    for (;;) {
+      const under = sessions().find((s) => s.ended_at === null || s.ended_at > start);
+      const first = memory.prepare("SELECT captured_at FROM doc WHERE capture_type = 'activity' ORDER BY captured_at LIMIT 1").get();
+      // Something came before it, or nothing did for a day.
+      if (!under || under.started_at > first.captured_at || loadedFrom <= before(under.started_at, DAY)) return;
+      reach(under.started_at);
+    }
+  }
+
+  /**
+   * Where `search` and `recent` start when no time is given: 30 days before the newest capture. A
+   * capture dated in the future, or after the grant's own span, doesn't move it on.
+   */
+  function lookBack() {
+    const now = new Date().toISOString();
+    const { at } = store.db.prepare(`
+      SELECT MIN(?, COALESCE((SELECT MAX(captured_at) FROM capture_event), ?), COALESCE((SELECT time_to FROM grant_record WHERE grant_id = ?), ?)) AS at
+    `).get(now, now, grantId, now);
+    return before(at, LOOK_BACK);
   }
 
   /**
@@ -276,14 +360,23 @@ export function createRecall({ store, grantId }) {
   /** Only an app whose name holds these letters, in any case. The app is a bundle ID, so "safari" finds com.apple.Safari. */
   const inApp = (app) => (app === null ? { clause: '', params: [] } : { clause: "AND instr(lower(COALESCE(source_app, '')), lower(?)) > 0", params: [app] });
 
+  /**
+   * Where a capture is: its time and sequence. One not in memory (from further back, or read by this
+   * server before it was last started) is looked up through the grant; one the grant doesn't give is null.
+   */
+  function place(captureId) {
+    const at = memory.prepare(`
+      SELECT captured_at, sequence FROM doc WHERE capture_id = ? UNION ALL SELECT captured_at, sequence FROM gone WHERE capture_id = ?
+    `).get(captureId, captureId) ?? reader().readCaptures({ tool: 'index', query: 'index', captureIds: [captureId] })[0]?.presence_capture_untrusted.provenance;
+    return at ? [at.captured_at, at.sequence] : null;
+  }
+
   /** Where a page starts: just after the capture the last page ended with, or at the beginning. */
   function afterArg(value) {
     if (value == null) return ['', 0];
-    const at = typeof value !== 'string' ? undefined : memory.prepare(`
-      SELECT captured_at, sequence FROM doc WHERE capture_id = ? UNION ALL SELECT captured_at, sequence FROM gone WHERE capture_id = ?
-    `).get(value, value);
+    const at = typeof value === 'string' ? place(value) : null;
     if (!at) throw new RangeError('after must be the id of a capture this server has read');
-    return [at.captured_at, at.sequence];
+    return at;
   }
 
   /**
@@ -319,35 +412,42 @@ export function createRecall({ store, grantId }) {
       if (typeof query !== 'string') throw new RangeError('query must be text');
       const words = query.match(WORD) ?? [];
       const only = inApp(appArg(app));
+      const [since, until, max] = [timeArg(from, 'from', null), timeArg(to, 'to', '9999-12-31T23:59:59.999Z'), limitArg(limit, 10)];
       if (words.length === 0) return { answer: serve('search', query, []) };
+      const start = since ?? lookBack();
+      reach(start);
       const match = words.map((w) => `"${w}"`).join(' OR ');
       const rows = memory.prepare(`
         WITH hit AS MATERIALIZED (
-          SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
-          FROM words JOIN shown AS doc ON doc.capture_id = words.capture_id
+          SELECT doc.capture_id, bm25(words) AS score, doc.sequence, doc.screen
+          FROM words JOIN shown AS doc ON doc.row = words.rowid
           WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ? ${only.clause}
         ), best AS (
           SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
         )
         SELECT capture_id FROM best WHERE place = 1 ORDER BY score, sequence DESC LIMIT ?
-      `).all(match, timeArg(from, 'from', '0000-01-01T00:00:00.000Z'), timeArg(to, 'to', '9999-12-31T23:59:59.999Z'), ...only.params, limitArg(limit, 10));
-      return { answer: serve('search', query, ids(rows)) };
+      `).all(match, start, until, ...only.params, max);
+      return { answer: serve('search', query, ids(rows)), lookedBackTo: since === null && rows.length < max ? start : null };
     },
 
     /** The newest captures first. */
     recent({ app, limit } = {}) {
       const only = inApp(appArg(app));
-      const rows = memory.prepare(`SELECT capture_id FROM shown WHERE 1 ${only.clause} ORDER BY sequence DESC LIMIT ?`).all(...only.params, limitArg(limit, 10));
-      return { answer: serve('recent', 'recent', ids(rows)) };
+      const max = limitArg(limit, 10);
+      const start = lookBack();
+      reach(start);
+      const rows = memory.prepare(`SELECT capture_id FROM shown WHERE captured_at >= ? ${only.clause} ORDER BY sequence DESC LIMIT ?`).all(start, ...only.params, max);
+      return { answer: serve('recent', 'recent', ids(rows)), lookedBackTo: rows.length < max ? start : null };
     },
 
     /** Everything captured between two times, in the order captured. */
     timeline({ from, to, app, after, limit } = {}) {
       const end = timeArg(to, 'to', new Date().toISOString());
-      const start = startArg(from, end, 1, after);
+      const position = afterArg(after);
+      const start = startArg(from, end, 1, position);
       const only = inApp(appArg(app));
       const max = limitArg(limit, 100);
-      const position = afterArg(after);
+      reach(start);
       return consistent(() => {
         const rows = memory.prepare(`
           SELECT capture_id FROM shown WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${only.clause}
@@ -362,11 +462,12 @@ export function createRecall({ store, grantId }) {
     transcript({ from, to, device, after, limit } = {}) {
       if (device != null && device !== 'input' && device !== 'output') throw new RangeError('device must be input or output');
       const end = timeArg(to, 'to', new Date().toISOString());
-      const start = startArg(from, end, 1, after);
+      const position = afterArg(after);
+      const start = startArg(from, end, 1, position);
       // The microphone is ambient speech from it and dictation; this Mac is what it played.
       const which = { input: "AND (source_app = 'input' OR source = 'dictation')", output: "AND source_app = 'output'" }[device] ?? '';
       const max = limitArg(limit, 100);
-      const position = afterArg(after);
+      reach(start);
       return consistent(() => {
         const rows = memory.prepare(`
           SELECT capture_id FROM shown WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${which}
@@ -384,6 +485,7 @@ export function createRecall({ store, grantId }) {
      * newest first, so a grant's row cap drops the oldest.
      */
     now() {
+      reachSession(lookBack());
       return consistent(() => {
         const session = sessions().at(-1) ?? null;
         const end = session?.ended_at ?? '9999-12-31T23:59:59.999Z';
@@ -410,6 +512,8 @@ export function createRecall({ store, grantId }) {
       if (typeof id !== 'string') throw new RangeError('id must be a session id');
       const max = limitArg(limit, 100);
       const start = afterArg(after);
+      const began = id.startsWith(SESSION_ID) ? place(id.slice(SESSION_ID.length)) : null;
+      if (began) reachSession(began[0]);
       return consistent(() => {
         const session = sessions().find((s) => s.id === id) ?? null;
         if (!session) return { answer: { session: null, envelopes: serve('session', id, []) } };
@@ -429,11 +533,12 @@ export function createRecall({ store, grantId }) {
      */
     sessions({ from, to, app, after, limit } = {}) {
       const end = timeArg(to, 'to', new Date().toISOString());
-      const start = startArg(from, end, 24, after);
       const max = limitArg(limit, 100);
       const only = inApp(appArg(app));
       if (after != null && (typeof after !== 'string' || !after.startsWith(SESSION_ID))) throw new RangeError('after must be a session id');
       const [afterAt, afterSequence] = afterArg(after?.slice(SESSION_ID.length));
+      const start = startArg(from, end, 24, [afterAt, afterSequence]);
+      reachSession(start);
       return consistent(() => {
         const first = memory.prepare(`SELECT sequence FROM shown WHERE capture_id = ? ${only.clause}`);
         const wanted = sessions().filter((s) => {
@@ -473,19 +578,19 @@ export function createRecall({ store, grantId }) {
 
   return {
     /**
-     * Runs a tool, after bringing memory up to date with the store. Its
-     * answer, and `next`: where to go on from (as `after`) when there's more.
+     * Runs a tool, which brings memory up to date with the store as far back as it needs. Its
+     * answer; `next`, where to go on from (as `after`) when there's more; and `lookedBackTo`, how
+     * far back it looked when nobody said and it found less than was asked for.
      */
     call(name, args) {
       // Its own, and nothing an object inherits (`constructor`, `toString`).
       if (typeof name !== 'string' || !Object.hasOwn(tools, name)) throw new Error(`unknown tool: ${name}`);
       const tool = tools[name];
       const max = maxCharsArg(args?.max_chars);
-      refresh();
-      const { answer, next = null } = tool(args ?? {});
-      if (max === null) return { answer, next };
+      const { answer, next = null, lookedBackTo = null } = tool(args ?? {});
+      if (max === null) return { answer, next, lookedBackTo };
       const words = name === 'search' ? args.query.match(WORD) ?? [] : [];
-      return { answer: Array.isArray(answer) ? fit(answer, max, words) : { ...answer, envelopes: fit(answer.envelopes, max) }, next };
+      return { answer: Array.isArray(answer) ? fit(answer, max, words) : { ...answer, envelopes: fit(answer.envelopes, max) }, next, lookedBackTo };
     },
     close: () => memory.close(),
   };

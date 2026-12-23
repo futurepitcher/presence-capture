@@ -83,10 +83,10 @@ test('recall: when revocations keep landing as an answer is served, the caller i
 
 test('memory: what is evicted from the index is overwritten there, not only marked as gone', () => {
   const memory = openMemory();
-  memory.exec('CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content)');
-  const insert = memory.prepare('INSERT INTO words (capture_id, content) VALUES (?, ?)');
-  for (let i = 0; i < 50; i++) insert.run(`c${i}`, i === 7 ? 'zanzibarian' : `ordinary text ${i}`);
-  forgetWords(memory, ['c7']);
+  memory.exec('CREATE VIRTUAL TABLE words USING fts5(content)');
+  const insert = memory.prepare('INSERT INTO words (rowid, content) VALUES (?, ?)');
+  for (let i = 0; i < 50; i++) insert.run(i, i === 7 ? 'zanzibarian' : `ordinary text ${i}`);
+  forgetWords(memory, [7]);
   const holding = memory.prepare('SELECT block FROM words_data').all().filter(({ block }) => Buffer.from(block).includes('zanzibarian'));
   assert.equal(holding.length, 0);
   assert.equal(memory.prepare("SELECT count(*) AS n FROM words WHERE words MATCH 'ordinary'").get().n, 49);
