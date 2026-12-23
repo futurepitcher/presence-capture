@@ -692,6 +692,7 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       read: (request) => read(grantId, request),
       readCaptures: (request) => readCaptures(grantId, request),
       readOutputs: (request) => readOutputs(grantId, request),
+      newest: () => newest(grantId),
     };
   }
 
@@ -774,6 +775,17 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       }
       return rows;
     }, { tool, query, contains });
+  }
+
+  /**
+   * When the newest capture the grant admits was made, one dated in the future aside; null when there's
+   * none. A time and nothing served, for a reader to work out how far back to look: nothing is recorded.
+   */
+  function newest(grantId) {
+    const { clauses, params } = admits(authorizedGrant(grantId), { withhold: true });
+    return db.prepare(`
+      SELECT e.captured_at FROM capture_event e WHERE ${clauses.join(' AND ')} AND e.captured_at <= ? ORDER BY e.captured_at DESC LIMIT 1
+    `).get(...params, now())?.captured_at ?? null;
   }
 
   /**

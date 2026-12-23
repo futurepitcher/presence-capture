@@ -456,6 +456,14 @@ test('recall: a grant for a time long past is searched there, and a capture date
   assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'note' }))), ['an old note']);
 }));
 
+test('recall: how far back an answer looked says nothing of a capture the grant does not admit', () => withServer({
+  seed: [['standard', 'a note', { capturedAt: days(50) }], ['sacred_mode', 'a private hour', { capturedAt: days(2) }], ['sensitive', 'a password', { capturedAt: days(1) }]],
+}, async ({ rpc }) => {
+  const found = await call(rpc, 'search', { query: 'note' });
+  assert.deepEqual(ids(envelopesFrom(found)), ['a note'], 'captures the grant does not admit moved the 30 days on');
+  assert.ok(Math.abs(Date.parse(found.result.content[1].text.match(/back to (\S+Z)/)[1]) - Date.parse(days(80))) < 60_000);
+}));
+
 test('recall: a history imported after the server started is found where it belongs, and is not what is recent', () => withServer({
   seed: [['standard', 'a note from today', { capturedAt: ago(5) }]],
 }, async ({ rpc, admin }) => {

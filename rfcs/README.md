@@ -33,3 +33,4 @@ a new major version. Adding an optional field or op is a minor change.
 
 - [0037: Reading a whole day](0037-whole-day-recall.md) (draft)
 - [0037, second part: Grants by app](0037-grants-by-app.md) (draft, in the same pull request)
+- [0039: How far back a question looks](0039-how-far-back.md) (draft)

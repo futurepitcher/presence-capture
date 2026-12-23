@@ -191,8 +191,9 @@ public final class Recall {
         return CaptureStore.iso(date.addingTimeInterval(-back))
     }
 
-    /// Where `search` and `recent` start when no time is given: 30 days before the newest capture.
-    private func lookBack() throws -> String { Self.time(try store.newest(for: grantId), back: Self.window) }
+    /// Where `search` and `recent` start when no time is given: 30 days before the newest capture the
+    /// grant admits.
+    private func lookBack() throws -> String { Self.time(try store.newest(grantId: grantId) ?? CaptureStore.iso(Date()), back: Self.window) }
 
     /// Memory from `start` on, and a day before it, which says what was already on the screen, and under
     /// way, by then.

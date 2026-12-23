@@ -333,17 +333,8 @@ export function createRecall({ store, grantId }) {
     }
   }
 
-  /**
-   * Where `search` and `recent` start when no time is given: 30 days before the newest capture. A
-   * capture dated in the future, or after the grant's own span, doesn't move it on.
-   */
-  function lookBack() {
-    const now = new Date().toISOString();
-    const { at } = store.db.prepare(`
-      SELECT MIN(?, COALESCE((SELECT MAX(captured_at) FROM capture_event), ?), COALESCE((SELECT time_to FROM grant_record WHERE grant_id = ?), ?)) AS at
-    `).get(now, now, grantId, now);
-    return before(at, LOOK_BACK);
-  }
+  /** Where `search` and `recent` start when no time is given: 30 days before the newest capture the grant admits. */
+  const lookBack = () => before(reader().newest() ?? new Date().toISOString(), LOOK_BACK);
 
   /**
    * Served by id, through the grant, in the order ranked. Every answer goes

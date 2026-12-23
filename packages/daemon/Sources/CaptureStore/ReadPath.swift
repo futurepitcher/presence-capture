@@ -134,14 +134,15 @@ extension CaptureStore {
         try lock.withLock { try rows("SELECT COALESCE(MAX(sequence), 0) FROM capture_event").first?.int(0) ?? 0 }
     }
 
-    /// The time up to which this grant could read now: the newest capture's, or sooner when that's in the
-    /// future or after the grant's own span. A time, never content.
-    public func newest(for grantId: String) throws -> String {
+    /// When the newest capture the grant admits was made, one dated in the future aside; nil when there's
+    /// none. A time and nothing served, for a reader to work out how far back to look: nothing is recorded.
+    public func newest(grantId: String) throws -> String? {
         try lock.withLock {
-            let now = Self.iso(Date())
+            let (clauses, params, _) = try admits(try authorizedGrant(grantId), withhold: true)
             return try rows("""
-                SELECT MIN(?, COALESCE((SELECT MAX(captured_at) FROM capture_event), ?), COALESCE((SELECT time_to FROM grant_record WHERE grant_id = ?), ?))
-                """, now, now, grantId, now).first?.text(0) ?? now
+                SELECT e.captured_at FROM capture_event e WHERE \(clauses.joined(separator: " AND ")) AND e.captured_at <= ?
+                ORDER BY e.captured_at DESC LIMIT 1
+                """, values: params + [Self.iso(Date())]).first?.text(0)
         }
     }
 
