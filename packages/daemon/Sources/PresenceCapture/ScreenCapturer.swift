@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CaptureCore
 import CaptureStore
+import CryptoKit
 import ScreenCaptureKit
 
 /// Every tick, each on-screen window of the frontmost app, kept as text: the focused one read from
@@ -20,6 +21,11 @@ actor ScreenCapturer {
     private let holding: HoldState
     /// The image hash last kept, by window: an unchanged window isn't kept again.
     private var lastKept: [CGWindowID: String] = [:]
+    /// The capture last kept of each window while its app has stayed in front, and a fingerprint of
+    /// what it held (never the text): an image that changed without its words changing (a caret, an
+    /// animation, a video) isn't kept again.
+    private var lastText: [CGWindowID: (captureId: String, digest: SHA256.Digest)] = [:]
+    private var lastFront: pid_t?
     /// Counts for the hourly log line: never what was read.
     private(set) var frames = 0
     private(set) var reads = 0
@@ -64,6 +70,10 @@ actor ScreenCapturer {
 
     private func capture(fragments: [String]) async throws {
         guard let front = NSWorkspace.shared.frontmostApplication, let app = front.localizedName else { return }
+        // Coming back to an app, what it shows is kept again if its image changed at all: a session
+        // holds what was on screen during it.
+        if front.processIdentifier != lastFront { lastText = [:] }
+        lastFront = front.processIdentifier
         if Exclusion.isExcluded(app: app, window: "", fragments: fragments) { return }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         let windows = content.windows.filter {
@@ -75,6 +85,7 @@ actor ScreenCapturer {
         // Remembered while a window is on screen at all, so switching apps and back keeps nothing twice.
         let onScreen = Set(content.windows.map(\.windowID))
         lastKept = lastKept.filter { onScreen.contains($0.key) }
+        lastText = lastText.filter { onScreen.contains($0.key) }
         for window in windows {
             let title = window.title ?? ""
             // Exclusion before any bytes exist (R8): an excluded window is never captured at all.
@@ -135,14 +146,23 @@ actor ScreenCapturer {
             }
             // Held (Pause, the lock) while it was read, however briefly: not kept. Nothing below waits.
             guard stillOn(pid, since: holds) else { break }
+            let redacted = Redact.redact(text)
+            let digest = SHA256.hash(data: Data("\(title)\u{0}\(url ?? "")\u{0}\(redacted)".utf8))
+            // The same words as the capture last kept of it, which is still there to be read (not
+            // forgotten since): nothing new to keep.
+            if let last = lastText[window.windowID], last.digest == digest, try store.contentText(last.captureId) != nil {
+                lastKept[window.windowID] = hash
+                continue
+            }
+            let captureId: String
             do {
                 // Asked again once the store is held for it: a write that waited on another writer
                 // isn't made if capture was held meanwhile, even if it's been let go since.
                 let holding = self.holding
                 let stillPid = pid
-                try store.append(NewCapture(
+                captureId = try store.append(NewCapture(
                     capturedAt: observedAt, captureType: "screen_text", source: "screen", sourceApp: front.bundleIdentifier ?? app,
-                    sourceUrl: url, contentText: Redact.redact(text), extraction: extraction)) {
+                    sourceUrl: url, contentText: redacted, extraction: extraction)) {
                     let now = holding.now
                     return !now.held && now.holds == holds && !screenLocked() && NSWorkspace.shared.frontmostApplication?.processIdentifier == stillPid
                 }
@@ -155,6 +175,7 @@ actor ScreenCapturer {
             // Remembered only once it's kept: a window whose text was refused (its moment was
             // forgotten), or not written at all, is read again while it's on screen.
             lastKept[window.windowID] = hash
+            lastText[window.windowID] = (captureId, digest)
             frames += 1
         }
     }

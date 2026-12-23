@@ -37,6 +37,24 @@ seconds.) The gate is on the second.
 - **Targets:** recall@5 at least 0.80 and search p95 under 300 ms while writing, both met. Recall is at the target exactly, with no room to spare.
 - **Answers:** a question counts as answered only by a capture that answers it on its own; one that only mentions the subject doesn't count.
 
+A real store holds one screen many times, because a window is captured again
+whenever its image changes. With every screen captured six times over, a clock
+ticking on it, `search` used to answer ten times with two or three screens. It
+now answers with one capture of each. Measured on the reference server on
+2026-12-23, over three days:
+
+| Each screen captured | Recall@5 before | Recall@5 now | Different screens in ten results, before | Now |
+|---|---|---|---|---|
+| once | 80% | 80% | 6.5 | 6.5 |
+| 6 times | 72% | **80%** | 2.5 | **6.5** |
+| 24 times | 72% | **80%** | 1.4 | **6.5** |
+
+(It's an average: a question with fewer than ten matches gets fewer than ten.)
+
+```sh
+npm run eval -- --days 3 --repeats 6
+```
+
 Search by meaning was measured the same way, with Apple's on-device sentence
 embedding and the same 30 days:
 

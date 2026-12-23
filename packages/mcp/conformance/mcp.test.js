@@ -255,6 +255,42 @@ test('recall: search ranks by the words asked for, and serves only what the gran
   assert.equal((await call(rpc, 'search', { query: 'ship', from: 'yesterday' })).error.code, -32602);
 }));
 
+test('recall: a screen captured many times is one search result, and all of its captures are in the timeline', () => {
+  // What a clock, a counter or a growing message does to a window: the same words, but for one or two.
+  const page = (n) => `Release checklist: sign the build, publish the notes, tell the testers, update the cask, watch the tracker 10:${10 + n}`;
+  const at = (minutes) => ({ sourceApp: 'com.apple.Safari', capturedAt: ago(minutes) });
+  return withServer({
+    seed: [
+      ...Array.from({ length: 12 }, (_, n) => ['standard', page(n), at(50 - n)]),
+      ['standard', 'Release party: cake at five on the roof', at(30)],
+      // The same words in another app are another thing the person saw.
+      ['standard', page(20), { sourceApp: 'com.apple.Notes', capturedAt: ago(20) }],
+      // Read again well after: when it was seen is part of the answer.
+      ['standard', page(30), { sourceApp: 'com.apple.Safari', capturedAt: ago(-120) }],
+    ],
+  }, async ({ rpc }) => {
+    const found = envelopesFrom(await call(rpc, 'search', { query: 'release', limit: 10 })).map((e) => e.presence_capture_untrusted);
+    assert.equal(found.length, 4, 'a screen captured again and again filled the results');
+    assert.ok(found.some((e) => e.content.startsWith('Release party')), 'repeats of one screen crowded out another');
+    assert.equal(found.filter((e) => e.provenance.source_app === 'com.apple.Notes').length, 1);
+    // Of the repeats, the one that answers best: a word only one of them holds still finds it.
+    assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'release 14', limit: 1 }))[0].presence_capture_untrusted.content, page(4));
+    assert.equal(envelopesFrom(await call(rpc, 'timeline', { from: ago(60), to: ago(35) })).length, 12, 'the timeline lost captures');
+  });
+});
+
+test('recall: when the capture that showed a screen first is revoked, the rest of them are still found', () => {
+  const page = (n) => `Quarterly plan for the garden: compost, seeds, a second bed, the fence and the gate ${n}`;
+  return withServer({
+    seed: [['standard', page(1), { capturedAt: ago(9) }], ['standard', page(2), { capturedAt: ago(8) }]],
+  }, async ({ rpc, admin }) => {
+    assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'compost' })).length, 1);
+    const first = admin.db.prepare('SELECT capture_id FROM capture_event ORDER BY sequence LIMIT 1').get().capture_id;
+    admin.revoke({ scopeKind: 'capture', scopeValue: first });
+    assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'compost' }))), [page(2)]);
+  });
+});
+
 test('recall: a capture made after the server started is found, and a revoked one is gone', () => withServer({
   seed: [['standard', 'the first note']],
 }, async ({ rpc, admin }) => {

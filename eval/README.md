@@ -10,6 +10,7 @@ never 0.
 ```sh
 npm run eval                                              # the reference, three days
 npm run eval -- --days 30                                 # with 30 days of filler: about 18,000 captures
+npm run eval -- --days 3 --repeats 6                      # every screen captured six times over
 npm run eval -- --days 30 --server /path/to/pcap-mcp      # any MCP server
 npm run eval -- --days 30 --embed <command> --server ...  # a candidate model for search by meaning
 ```
@@ -28,6 +29,11 @@ number is made up.
 seed: screen text, activity and speech in common words, competing with the
 answers the way a real day's text does, and never answering a question itself.
 
+`--repeats` leaves every screen up for that many ticks with a clock ticking on
+it, so the store holds each of them that many times, as a real one does: a
+window is captured again whenever its image changes. Search should answer as if
+each had been captured once.
+
 ## What it reports
 
 - recall@1 and recall@5, and MRR over the first ten results, for all
@@ -38,6 +44,8 @@ answers the way a real day's text does, and never answering a question itself.
   one has a new batch to index and can meet a write. The latency target
   applies to the second;
 - the cold start: the first call, which builds the server's memory;
+- with `--repeats`, how much of what `search` answered with was a different
+  screen each time;
 - the questions missed in the top five.
 
 `--json <file>` writes all of it, with every question's top five.

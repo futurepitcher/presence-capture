@@ -21,6 +21,9 @@ public final class Recall {
     private let memory = MemoryIndex()
     private var afterSequence = 0
     private var afterRevocation = 0
+    /// The screens lately seen in each app: a window whose clock ticks, or whose text grows, is captured
+    /// again and again, and each capture is the screen of the first it's mostly the same as.
+    private var screens = SeenScreens()
 
     public init(store: CaptureStore, grantId: String) {
         self.store = store
@@ -28,7 +31,7 @@ public final class Recall {
         memory.exec("""
             CREATE TABLE doc (
               capture_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, captured_at TEXT NOT NULL,
-              capture_type TEXT NOT NULL, source TEXT, source_app TEXT, content TEXT
+              capture_type TEXT NOT NULL, source TEXT, source_app TEXT, content TEXT, screen TEXT NOT NULL
             );
             CREATE INDEX doc_time ON doc (captured_at);
             CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
@@ -63,11 +66,14 @@ public final class Recall {
                 let (provenance, content) = Self.parts(envelope)
                 let id = provenance["capture_id"] as? String ?? ""
                 let sequence = (provenance["sequence"] as? NSNumber)?.intValue ?? 0
+                let (at, type) = (provenance["captured_at"] as? String ?? "", provenance["capture_type"] as? String ?? "")
+                let app = provenance["source_app"] as? String
+                var screen = id
+                if type == "screen_text", let content, !content.isEmpty { screen = screens.screen(of: id, app: app, at: at, text: content) }
                 memory.run("""
-                    INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (capture_id) DO NOTHING
-                    """, id, sequence, provenance["captured_at"] as? String ?? "", provenance["capture_type"] as? String ?? "",
-                    sources[id], provenance["source_app"] as? String, content)
+                    """, id, sequence, at, type, sources[id], app, content, screen)
                 if let content { memory.run("INSERT INTO words (capture_id, content) VALUES (?, ?)", id, content) }
                 afterSequence = max(afterSequence, sequence)
             }
@@ -79,6 +85,8 @@ public final class Recall {
             memory.run("DELETE FROM doc WHERE capture_id = ?", id)
             memory.run("DELETE FROM words WHERE capture_id = ?", id)
         }
+        // The words of a revoked screen go too: nothing of it stays in memory.
+        if !revoked.isEmpty { screens.forget(Set(revoked)) }
         afterRevocation = through
     }
 
@@ -95,16 +103,22 @@ public final class Recall {
 
     // MARK: Tools
 
-    /// Keyword search, ranked by BM25: any word of the query, as many results as asked for.
+    /// Keyword search, ranked by BM25: any word of the query, as many results as asked for. Of one
+    /// screen captured many times, the best match alone.
     private func search(_ args: [String: Any]) throws -> [CanonicalJSON] {
         guard let query = args["query"] as? String else { throw ToolError.invalid("query must be text") }
         let (from, to, max) = (try time(args, "from") ?? "0000-01-01T00:00:00.000Z", try time(args, "to") ?? "9999-12-31T23:59:59.999Z", try limit(args, 10))
         let words = Self.words(query)
         guard !words.isEmpty else { return try serve("search", query, []) }
         let ids = memory.ids("""
-            SELECT words.capture_id FROM words JOIN doc ON doc.capture_id = words.capture_id
-            WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ?
-            ORDER BY bm25(words), doc.sequence DESC LIMIT ?
+            WITH hit AS MATERIALIZED (
+              SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
+              FROM words JOIN doc ON doc.capture_id = words.capture_id
+              WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ?
+            ), best AS (
+              SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
+            )
+            SELECT capture_id FROM best WHERE place = 1 ORDER BY score, sequence DESC LIMIT ?
             """, words.map { "\"\($0)\"" }.joined(separator: " OR "), from, to, max)
         return try serve("search", query, ids)
     }

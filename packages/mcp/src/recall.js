@@ -16,6 +16,23 @@ import { sessionsOf } from '@presence-capture/schema';
 
 const HOUR = 3_600_000;
 
+/** How much of two screens' words must be the same for them to be one screen seen twice. */
+const SAME_SCREEN = 0.8;
+/** How many different screens of an app are remembered, to tell a new one from one of them. */
+const SCREENS_REMEMBERED = 4;
+
+/** A screen's words, for telling whether it's one seen before: without those that are only digits, so a clock or a counter that ticked doesn't make a new screen. */
+const screenWords = (text) => new Set((text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => /\p{L}/u.test(w)));
+
+/** Whether two screens' words are mostly the same: those in both, of those in either. */
+function sameScreen(a, b) {
+  const [small, large] = a.size < b.size ? [a, b] : [b, a];
+  if (small.size === 0 || small.size < SAME_SCREEN * large.size) return false;
+  let both = 0;
+  for (const word of small) if (large.has(word)) both += 1;
+  return both >= SAME_SCREEN * (a.size + b.size - both);
+}
+
 /** Raised when what an answer was computed from kept changing while it was served: ask again. */
 export class ChangedError extends Error {
   constructor(message) {
@@ -65,7 +82,7 @@ export function createRecall({ store, grantId }) {
   memory.exec(`
     CREATE TABLE doc (
       capture_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, captured_at TEXT NOT NULL,
-      capture_type TEXT NOT NULL, source TEXT, source_app TEXT, content TEXT
+      capture_type TEXT NOT NULL, source TEXT, source_app TEXT, content TEXT, screen TEXT NOT NULL
     );
     CREATE INDEX doc_time ON doc (captured_at);
     CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
@@ -73,13 +90,32 @@ export function createRecall({ store, grantId }) {
   let afterSequence = 0;
   let afterRevocation = 0;
 
+  /**
+   * The screens lately seen in each app: the first capture of each, when it was made, and its words.
+   * A window whose clock ticks, or whose text grows, is captured again and again; each capture is
+   * the screen of the first it's mostly the same as, made within the hour before it.
+   */
+  const screens = new Map();
+
+  /** The screen a capture shows: the id of the first capture of it, which is its own when it's new. */
+  function screenOf(p, content) {
+    if (p.capture_type !== 'screen_text' || !content) return p.capture_id;
+    const words = screenWords(content);
+    const seen = screens.get(p.source_app) ?? [];
+    const at = Date.parse(p.captured_at);
+    const match = seen.find((s) => Math.abs(at - s.at) <= HOUR && sameScreen(s.words, words));
+    if (match) return match.id;
+    screens.set(p.source_app, [{ id: p.capture_id, at, words }, ...seen].slice(0, SCREENS_REMEMBERED));
+    return p.capture_id;
+  }
+
   const reader = () => store.createReader(grantId);
 
   /** New captures the grant admits, and revocations since the last look. */
   function refresh() {
     const latest = store.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS s FROM capture_event').get().s;
     const insertDoc = memory.prepare(`
-      INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content) VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (capture_id) DO NOTHING
     `);
     // Where each capture came from (the envelope doesn't say): dictation is the microphone too,
@@ -90,7 +126,7 @@ export function createRecall({ store, grantId }) {
       const page = reader().read({ tool: 'index', query: 'index', afterSequence });
       if (page.length === 0) break;
       for (const { presence_capture_untrusted: { provenance: p, content } } of page) {
-        insertDoc.run(p.capture_id, p.sequence, p.captured_at, p.capture_type, sourceOf.get(p.capture_id)?.source ?? null, p.source_app, content);
+        insertDoc.run(p.capture_id, p.sequence, p.captured_at, p.capture_type, sourceOf.get(p.capture_id)?.source ?? null, p.source_app, content, screenOf(p, content));
         if (content) insertWords.run(p.capture_id, content);
         afterSequence = Math.max(afterSequence, p.sequence);
       }
@@ -115,6 +151,11 @@ export function createRecall({ store, grantId }) {
     for (const { capture_id: id } of revoked) {
       memory.prepare('DELETE FROM doc WHERE capture_id = ?').run(id);
       memory.prepare('DELETE FROM words WHERE capture_id = ?').run(id);
+    }
+    // The words of a revoked screen go too: nothing of it stays in memory.
+    if (revoked.length > 0) {
+      const gone = new Set(revoked.map((r) => r.capture_id));
+      for (const [app, seen] of screens) screens.set(app, seen.filter((s) => !gone.has(s.id)));
     }
     afterRevocation = Math.max(afterRevocation, through);
   }
@@ -147,16 +188,21 @@ export function createRecall({ store, grantId }) {
   }
 
   const tools = {
-    /** Keyword search, ranked by BM25: any word of the query. */
+    /** Keyword search, ranked by BM25: any word of the query. Of one screen captured many times, the best match alone. */
     search({ query, from, to, limit } = {}) {
       if (typeof query !== 'string') throw new RangeError('query must be text');
       const words = query.match(/[\p{L}\p{N}]+/gu) ?? [];
       if (words.length === 0) return serve('search', query, []);
       const match = words.map((w) => `"${w}"`).join(' OR ');
       const rows = memory.prepare(`
-        SELECT words.capture_id FROM words JOIN doc ON doc.capture_id = words.capture_id
-        WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ?
-        ORDER BY bm25(words), doc.sequence DESC LIMIT ?
+        WITH hit AS MATERIALIZED (
+          SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
+          FROM words JOIN doc ON doc.capture_id = words.capture_id
+          WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ?
+        ), best AS (
+          SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
+        )
+        SELECT capture_id FROM best WHERE place = 1 ORDER BY score, sequence DESC LIMIT ?
       `).all(match, timeArg(from, 'from', '0000-01-01T00:00:00.000Z'), timeArg(to, 'to', '9999-12-31T23:59:59.999Z'), limitArg(limit, 10));
       return serve('search', query, ids(rows));
     },

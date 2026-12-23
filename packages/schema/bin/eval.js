@@ -3,7 +3,7 @@
  * pcap-eval: how well, and how fast, an MCP server recalls (ADR 0008).
  *
  *   node packages/schema/bin/eval.js [--server <command>] [--fixture eval/fixtures/three-days.json]
- *        [--days 30] [--per-day 600] [--embed <command>] [--json <file>] [--no-gate]
+ *        [--days 30] [--per-day 600] [--repeats 6] [--embed <command>] [--json <file>] [--no-gate]
  *
  * It seeds a store with the fixture's captures (each with the id its questions
  * name) and, with --days, that many days of ordinary filler around them
@@ -12,6 +12,11 @@
  * and --master-key-file: how a candidate model for search by meaning is
  * measured, ADR 0008), starts the server as an MCP client would, and asks
  * every question through `search`.
+ *
+ * With --repeats, every screen stays up for that many ticks with a clock
+ * ticking on it, so the store holds it that many times, as a real one does. An
+ * answer that names any of a screen's captures finds it, and the report says
+ * how many of the results were different screens.
  *
  * It reports recall@1, recall@5 and MRR (over the first ten results), for all
  * questions and for keyword and paraphrase questions apart, from a first pass
@@ -65,6 +70,7 @@ function args() {
     else if (name === '--fixture') out.fixture = resolve(value);
     else if (name === '--days') out.days = Number(value);
     else if (name === '--per-day') out.perDay = Number(value);
+    else if (name === '--repeats') out.repeats = Number(value);
     else if (name === '--json') out.json = resolve(value);
     else throw new Error(`unknown option: ${name}`);
   }
@@ -194,6 +200,27 @@ async function startWriter({ path, keyFile }) {
   };
 }
 
+/** What a repeat of a capture is named: the capture's id, then this and a count. */
+const REPEAT = '~';
+
+/**
+ * Each screen left up for `times` ticks with a clock ticking on it, as a real
+ * one is: the daemon captures a window again whenever its image changes. A
+ * search that answers with the same screen over and over scores worse here.
+ */
+function repeated(captures, times) {
+  if (!(times > 1)) return captures;
+  return captures.flatMap((c) => (c.type !== 'screen_text' ? [c] : Array.from({ length: times }, (_, i) => ({
+    ...c,
+    id: c.id && i > 0 ? `${c.id}${REPEAT}${i}` : c.id,
+    at: new Date(Date.parse(c.at) + i * 5000).toISOString(),
+    text: `${c.text}\n${String(9 + (i % 12)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}`,
+  })))).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** The screen a capture id names, whichever of its repeats it is. */
+const screenOf = (id) => id.split(REPEAT)[0];
+
 const captureIds = (envelopes) => envelopes.map((e) => e.presence_capture_untrusted.provenance.capture_id);
 
 async function main() {
@@ -214,6 +241,7 @@ async function main() {
       captures = [...captures, ...filler({ days: options.days, perDay: options.perDay, end: last, seed: 42 })]
         .sort((a, b) => a.at.localeCompare(b.at));
     }
+    captures = repeated(captures, options.repeats);
     const batch = [];
     const flush = () => {
       if (batch.length) store.appendAll(batch.splice(0));
@@ -266,8 +294,8 @@ async function main() {
       const results = [];
       const quiet = summary(await timed(0, (question, answer) => {
         const ids = captureIds(answer);
-        const rank = ids.findIndex((id) => question.expect.includes(id));
-        results.push({ id: question.id, kind: question.kind, rank: rank === -1 ? null : rank + 1, top: ids.slice(0, 5) });
+        const rank = ids.findIndex((id) => question.expect.includes(screenOf(id)));
+        results.push({ id: question.id, kind: question.kind, rank: rank === -1 ? null : rank + 1, top: ids.slice(0, 5), found: ids.length, screens: new Set(ids.map(screenOf)).size });
       }));
 
       // Writing: the same calls while the writer appends, a batch apart.
@@ -295,6 +323,8 @@ async function main() {
         all: score(results),
         keyword: score(results.filter((r) => r.kind === 'keyword')),
         paraphrase: score(results.filter((r) => r.kind === 'paraphrase')),
+        // Of what search answered with, how much was a different thing each time.
+        distinct: results.reduce((sum, r) => sum + r.screens, 0) / (results.reduce((sum, r) => sum + r.found, 0) || 1),
         latencyMs: { quiet: rounded(quiet), writing: rounded(writing) },
         writtenDuringTiming: written,
         missed: results.filter((r) => r.rank === null || r.rank > 5).map((r) => r.id),
@@ -309,6 +339,7 @@ async function main() {
         `pcap-eval — ${report.captures} captures, server: ${report.server}`,
         `cold start (first call, building memory): ${report.coldStartMs} ms`,
         ...['all', 'keyword', 'paraphrase'].map((k) => `${k.padEnd(10)} recall@1 ${pct(report[k].recallAt1).padStart(4)}  recall@5 ${pct(report[k].recallAt5).padStart(4)}  MRR ${report[k].mrr.toFixed(2)}  (${report[k].questions} questions)`),
+        ...(options.repeats > 1 ? [`distinct   ${pct(report.distinct)} of results are different screens (each screen captured ${options.repeats} times)`] : []),
         ...lines('quiet', report.latencyMs.quiet),
         ...lines(`writing: ${written} captures appended while timed`, report.latencyMs.writing),
         `missed in the top 5: ${report.missed.join(', ') || 'none'}`,
