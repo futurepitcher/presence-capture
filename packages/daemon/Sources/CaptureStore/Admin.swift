@@ -69,6 +69,20 @@ extension CaptureStore {
         }
     }
 
+    /// The apps with something captured in them that hasn't been forgotten, the most captured first,
+    /// for the menu's list of apps to hide from an agent. Ids that differ only in case are one app, as
+    /// a grant compares them. Metadata only; it reads every capture's, so never on the main thread.
+    public func appsByUse() throws -> [String] {
+        try lock.withLock {
+            try rows("""
+                SELECT MIN(source_app) FROM capture_event
+                WHERE source_app IS NOT NULL AND source_app <> '' AND capture_type IN ('screen_text', 'activity')
+                  AND capture_id NOT IN (SELECT capture_id FROM revoked_capture)
+                GROUP BY source_app COLLATE NOCASE ORDER BY COUNT(*) DESC, MIN(source_app)
+                """).map { $0.text(0) }
+        }
+    }
+
     /// What each client was served since `since`, a line per local day, client and tool, newest day
     /// first. The types come from the served captures' metadata, which outlives their revocation.
     public func egress(since: Date, calendar: Calendar = .current) throws -> [EgressDay] {

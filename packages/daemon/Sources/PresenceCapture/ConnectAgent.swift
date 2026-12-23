@@ -1,12 +1,15 @@
 import AppKit
 import CaptureConnect
 import CaptureStore
+import UniformTypeIdentifiers
 
 /// Connect an Agent… (R2): what `pcap connect` does, through the same CaptureConnect code. The
 /// agent gets a grant of its own and `pcap-mcp` in its MCP config. The change is shown, with its
-/// diff, and asked about first; the config is copied aside before it's written.
+/// diff, and asked about first, with the choice of apps to hide from the agent; the config is copied
+/// aside before it's written.
 enum ConnectAgent {
-    /// What a connection from the menu may read: standard captures of every type, for 30 days.
+    /// What a connection from the menu may read: standard captures of every type, for 30 days, from
+    /// every app but those hidden from it.
     static let days = 30
 
     /// One connection at a time from the menu (read and written on the main thread).
@@ -38,9 +41,8 @@ enum ConnectAgent {
         DispatchQueue.global(qos: .userInitiated).async {
             defer { underWay.leave() }
             let result = Result {
-                try Connector(pcap: pcap).connect(client, store: store, grant: grant, keepLimits: true,
-                                                  entry: { ServerEntry(pcapMCP: server, grantId: $0, store: path) },
-                                                  confirm: { plan in DispatchQueue.main.sync { ask { confirm(plan, grant: grant) } } })
+                try connect(client, store: store, grant: grant, connector: Connector(pcap: pcap),
+                            entry: { ServerEntry(pcapMCP: server, grantId: $0, store: path) })
             }
             // Kept before anything is shown: a grant left able to read is never lost to a Quit.
             let warning = warning(result, client: client)
@@ -54,6 +56,25 @@ enum ConnectAgent {
                 show(result, client: client, leftHere: leftHere, log: log)
                 if let warning, !quitting { Unseen.seen(warning) }
             }
+        }
+    }
+
+    /// Connects, showing the change first. Hide Apps… there withdraws the grant just issued, asks
+    /// which apps, and shows the change again with a grant that hides them. Called off the main thread.
+    private static func connect(_ client: Client, store: CaptureStore, grant: NewGrant, connector: Connector,
+                                entry: (String) -> ServerEntry) throws -> Connection? {
+        var hiding = HiddenApps()
+        while true {
+            var shown: ConnectPlan?
+            var wantsApps = false
+            let connection = try connector.connect(client, store: store, grant: grant, keepLimits: true, hiding: hiding, entry: entry, confirm: { plan in
+                shown = plan
+                return DispatchQueue.main.sync { ask { confirm(plan, grant: grant, hideApps: &wantsApps) } }
+            })
+            guard connection == nil, wantsApps, let plan = shown else { return connection }
+            let choices = HiddenApps.choices(captured: try store.appsByUse(), hidden: plan.hiddenApps, name: appName)
+            guard let chosen = DispatchQueue.main.sync(execute: { chooseApps(client, choices) }) else { return nil }
+            hiding.choose(chosen, from: plan.hiddenApps)
         }
     }
 
@@ -116,19 +137,115 @@ enum ConnectAgent {
     }
 
     /// The change, as `pcap connect` shows it: what the agent may read, the file, and the diff.
-    private static func confirm(_ plan: ConnectPlan, grant: NewGrant) -> Bool {
+    /// `hideApps` is set when the person asked to choose apps first.
+    private static func confirm(_ plan: ConnectPlan, grant: NewGrant, hideApps: inout Bool) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Connect \(plan.client.name) to Presence Capture?"
         var said = ["\(plan.client.name) gets a grant of its own: what you capture at the standard level, of every kind, until \(date(grant.expiresAt)).",
                     "This changes \(plan.file.path)\(plan.client == .claudeCode ? ", through Claude Code's own `claude mcp` command" : "")."]
         if FileManager.default.fileExists(atPath: plan.file.path) { said.append("It's copied aside first, beside itself.") }
         if plan.replacing != nil { said.append("It replaces the connection already there, and withdraws that one's grant.") }
+        if !plan.hiddenApps.isEmpty {
+            said.append("Hidden from it: \(plan.hiddenApps.map(appName).joined(separator: ", ")). It can still tell you were in an app it isn't shown, but not which.")
+        }
+        if !plan.shownAgain.isEmpty { said.append("No longer hidden from it: \(plan.shownAgain.map(appName).joined(separator: ", ")).") }
         said += plan.notes
         alert.informativeText = said.joined(separator: "\n\n")
         alert.accessoryView = diffView(plan.diff)
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        alert.addButton(withTitle: "Hide Apps…")
+        let answer = alert.runModal()
+        hideApps = answer == .alertThirdButtonReturn
+        return answer == .alertFirstButtonReturn
+    }
+
+    /// Asks which apps to hide from `client`: `choices` as the person leaves them, as they were on
+    /// Cancel, nil when the app is quitting. Nothing is changed here.
+    private static func chooseApps(_ client: Client, _ choices: [AppChoice]) -> [AppChoice]? {
+        var now = choices
+        while true {
+            var another = false
+            let done = ask { showApps(client, &now, another: &another) }
+            if quitting { return nil }
+            if done { return now }
+            guard another else { return choices }
+            var apps: [URL] = []
+            _ = ask {
+                apps = openApps()
+                return true
+            }
+            for app in apps {
+                let name = FileManager.default.displayName(atPath: app.path)
+                guard let id = Bundle(url: app)?.bundleIdentifier else {
+                    _ = ask {
+                        tell("\(name) can't be hidden", "It has no bundle identifier, which is how a grant names an app.")
+                        return true
+                    }
+                    continue
+                }
+                HiddenApps.tick(id, name: appName(id), in: &now)
+            }
+        }
+    }
+
+    /// The list, ticked where an app is hidden. True for Done; `another` is set for Another App….
+    private static func showApps(_ client: Client, _ choices: inout [AppChoice], another: inout Bool) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Which apps should \(client.name) not see?"
+        var said = ["Nothing captured in an app you tick is given to \(client.name). It can still tell you were in an app it isn't shown, but not which. What the Mac hears isn't tied to an app, so it isn't hidden.",
+                    "Capture goes on as before, and other agents aren't changed. You're shown the change again before it's made."]
+        if choices.isEmpty { said.append("Nothing has been captured in an app yet. Another App… picks one from this Mac.") }
+        alert.informativeText = said.joined(separator: "\n\n")
+        let boxes = choices.map { app -> NSButton in
+            let box = NSButton(checkboxWithTitle: app.name, target: nil, action: nil)
+            box.state = app.isHidden ? .on : .off
+            box.toolTip = app.id
+            return box
+        }
+        if !boxes.isEmpty { alert.accessoryView = listView(boxes) }
+        alert.addButton(withTitle: "Done")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Another App…")
+        let answer = alert.runModal()
+        for (index, box) in boxes.enumerated() { choices[index].isHidden = box.state == .on }
+        another = answer == .alertThirdButtonReturn
+        return answer == .alertFirstButtonReturn
+    }
+
+    /// Checkboxes a row each, scrolled to the first.
+    private static func listView(_ boxes: [NSButton]) -> NSView {
+        let row: CGFloat = 22
+        let height = CGFloat(boxes.count) * row + 12
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: min(height + 4, 220)))
+        scroll.borderType = .bezelBorder
+        scroll.hasVerticalScroller = true
+        let list = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: height))
+        for (index, box) in boxes.enumerated() {
+            // From the top: a view's y runs up from its bottom.
+            box.frame = NSRect(x: 8, y: height - 6 - CGFloat(index + 1) * row, width: 380, height: row)
+            list.addSubview(box)
+        }
+        scroll.documentView = list
+        list.scroll(NSPoint(x: 0, y: max(0, height - scroll.frame.height)))
+        return scroll
+    }
+
+    /// Apps picked from the disk, for one nothing has been captured in yet.
+    private static func openApps() -> [URL] {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Hide"
+        return panel.runModal() == .OK ? panel.urls : []
+    }
+
+    /// An app's name as the Finder shows it, from its bundle id; the id itself when it isn't on this Mac.
+    static func appName(_ id: String) -> String {
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return id }
+        let name = FileManager.default.displayName(atPath: app.path)
+        return name.hasSuffix(".app") ? String(name.dropLast(4)) : name
     }
 
     private static func diffView(_ diff: String) -> NSView {
