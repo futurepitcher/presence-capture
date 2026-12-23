@@ -134,11 +134,14 @@ extension CaptureStore {
         try lock.withLock { try rows("SELECT COALESCE(MAX(sequence), 0) FROM capture_event").first?.int(0) ?? 0 }
     }
 
-    /// When the newest capture the grant admits was made, one dated in the future aside; nil when there's
-    /// none. A time and nothing served, for a reader to work out how far back to look: nothing is recorded.
-    public func newest(grantId: String) throws -> String? {
+    /// When the newest capture the grant admits was made (of one type, or before a time, if given), one
+    /// dated in the future aside; nil when there's none. A time and nothing served, for a reader to work
+    /// out how far back to look: nothing is recorded.
+    public func newest(grantId: String, captureType: String? = nil, capturedBefore: String? = nil) throws -> String? {
         try lock.withLock {
-            let (clauses, params, _) = try admits(try authorizedGrant(grantId), withhold: true)
+            var (clauses, params, _) = try admits(try authorizedGrant(grantId), withhold: true)
+            if let captureType { clauses.append("e.capture_type = ?"); params.append(captureType) }
+            if let capturedBefore { clauses.append("e.captured_at < ?"); params.append(capturedBefore) }
             return try rows("""
                 SELECT e.captured_at FROM capture_event e WHERE \(clauses.joined(separator: " AND ")) AND e.captured_at <= ?
                 ORDER BY e.captured_at DESC LIMIT 1
@@ -369,8 +372,8 @@ extension CaptureStore {
         if !types.contains("*") { among("e.capture_type", types) }
         if !domains.contains("*") { among("e.classification", domains) }
         if !sources.contains("*") { among("e.source", sources) }
-        if let from = grant.optionalText(4) { clauses.append("e.captured_at >= ?"); params.append(from) }
-        if let to = grant.optionalText(5) { clauses.append("e.captured_at <= ?"); params.append(to) }
+        if let from = grant.optionalText(4) { clauses.append("+e.captured_at >= ?"); params.append(from) }
+        if let to = grant.optionalText(5) { clauses.append("+e.captured_at <= ?"); params.append(to) }
 
         // A list that can't be read could hide an app: refused, not taken as none.
         guard let hidden = try? JSONSerialization.jsonObject(with: Data(grant.text(11).utf8)) as? [String] else {

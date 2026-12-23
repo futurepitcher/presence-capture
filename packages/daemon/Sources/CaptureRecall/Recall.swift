@@ -23,6 +23,8 @@ public final class Recall {
     private var afterRevocation = 0
     /// Memory holds what was captured from this time on; nil before anything is read.
     private var loadedFrom: String?
+    /// How far back it was being taken when a read failed, if one did: until it's there, there's a gap.
+    private var unfinished: String?
     /// The screens lately seen in each app: a window whose clock ticks, or whose text grows, is captured
     /// again and again, and each capture is the screen of the first it's nearly the same as.
     private var screens = SeenScreens()
@@ -130,7 +132,8 @@ public final class Recall {
     /// before), as the grant admits it, and revocations since the last look. Only as much as a question
     /// needs is read: a year unsealed for each agent that starts takes a while, and the egress log names
     /// every capture read.
-    private func refresh(from start: String? = nil) throws {
+    private func refresh(from wanted: String? = nil) throws {
+        let start = [wanted, unfinished].compactMap { $0 }.min()
         if loadedFrom == nil, let start {
             // What was revoked by now is never read, however long the list: only what's revoked from here
             // on can be in memory.
@@ -140,6 +143,7 @@ public final class Recall {
         if let start, let reached = loadedFrom, start < reached {
             // Further back, up to what memory has: anything newer in sequence is read below.
             var older = SeenScreens()
+            unfinished = start
             var after = 0
             while after < afterSequence {
                 let found = try page(after: after, from: start, before: reached).filter { Self.sequence($0) <= afterSequence }
@@ -148,6 +152,7 @@ public final class Recall {
                 after = Self.sequence(last)
             }
             loadedFrom = start
+            unfinished = nil
         }
         // With nothing asked for yet, there's nothing to bring up to date.
         if let from = loadedFrom {
@@ -191,9 +196,14 @@ public final class Recall {
         return CaptureStore.iso(date.addingTimeInterval(-back))
     }
 
+    /// The longest detour a session takes in (Sessions.swift).
+    private static let interruption: TimeInterval = 30
+
     /// Where `search` and `recent` start when no time is given: 30 days before the newest capture the
-    /// grant admits.
-    private func lookBack() throws -> String { Self.time(try store.newest(grantId: grantId) ?? CaptureStore.iso(Date()), back: Self.window) }
+    /// grant admits, or before `until` if that's sooner.
+    private func lookBack(until: String = Recall.never) throws -> String {
+        Self.time(min(until, try store.newest(grantId: grantId) ?? CaptureStore.iso(Date())), back: Self.window)
+    }
 
     /// Memory from `start` on, and a day before it, which says what was already on the screen, and under
     /// way, by then.
@@ -202,12 +212,24 @@ public final class Recall {
     /// As `reach`, and the whole of the session under way at `start`, however long before it began.
     private func reachSession(_ start: String) throws {
         try reach(start)
-        while let under = sessions().first(where: { session in session.endedAt.map { $0 > start } ?? true }) {
-            let first = memory.ids("SELECT captured_at FROM doc WHERE capture_type = 'activity' ORDER BY captured_at LIMIT 1").first ?? ""
-            // Something came before it, or nothing did for a day.
-            if under.startedAt > first || (loadedFrom ?? "") <= Self.time(under.startedAt, back: Self.day) { return }
-            try reach(under.startedAt)
+        // What was under way is what the last activity before says, however long before.
+        if memory.ids("SELECT capture_id FROM doc WHERE capture_type = 'activity' AND captured_at < ? LIMIT 1", start).isEmpty,
+           let last = try earlierActivity() { try reach(last) }
+        var step = Self.day
+        while let first = memory.ids("SELECT captured_at FROM doc WHERE capture_type = 'activity' ORDER BY captured_at LIMIT 1").first,
+              let under = sessions().first(where: { session in session.endedAt.map { $0 > start } ?? true }) {
+            // Something else came first, for longer than an interruption a session takes in (cases/sessions.json).
+            let (began, opened) = (CaptureStore.date(under.startedAt) ?? Date(), CaptureStore.date(first) ?? Date())
+            if began.timeIntervalSince(opened) >= Self.interruption { return }
+            guard let last = try earlierActivity() else { return }
+            try reach(min(Self.time(first, back: step), last))
+            step *= 2
         }
+    }
+
+    /// When the last activity before what memory holds was.
+    private func earlierActivity() throws -> String? {
+        try store.newest(grantId: grantId, captureType: "activity", capturedBefore: loadedFrom)
     }
 
     private static func parts(_ envelope: CanonicalJSON) -> (provenance: [String: Any], content: String?) {
@@ -244,7 +266,7 @@ public final class Recall {
         let app = try app(args)
         let words = Self.words(query)
         guard !words.isEmpty else { return Answer(.array(try serve("search", query, []))) }
-        let from = try since ?? lookBack()
+        let from = try since ?? lookBack(until: to)
         try reach(from)
         let ids = memory.ids("""
             WITH hit AS MATERIALIZED (
@@ -312,9 +334,11 @@ public final class Recall {
     /// session's latest screen text; and everything said in the five minutes before this call, newest
     /// first, so a grant's row cap drops the oldest.
     private func now() throws -> CanonicalJSON {
-        try reachSession(try lookBack())
+        let start = try lookBack()
+        try reachSession(start)
         return try consistent {
-            let session = sessions().last
+            // Of the last 30 days, as search is, whatever memory holds: older than that isn't now.
+            let session = sessions().last { session in session.endedAt.map { $0 > start } ?? true }
             let latest = memory.ids("SELECT capture_id FROM shown WHERE capture_type = 'activity' ORDER BY captured_at DESC, sequence DESC LIMIT 1")
             let screen = session.map { session in
                 memory.ids("""

@@ -92,3 +92,31 @@ test('memory: what is evicted from the index is overwritten there, not only mark
   assert.equal(memory.prepare("SELECT count(*) AS n FROM words WHERE words MATCH 'ordinary'").get().n, 49);
   memory.close();
 });
+
+test('recall: a read that fails part way through leaves the server able to answer, and answers whole', () => {
+  const store = openStore();
+  const at = (n) => new Date(Date.now() - n * 24 * 3_600_000).toISOString();
+  for (let n = 60; n >= 0; n--) {
+    store.appendCapture({ captureType: 'screen_text', source: 'screen', sourceApp: 'Notes', privacyLevel: 'standard', contentText: `note number${n}`, capturedAt: at(n) });
+  }
+  const grantId = store.issueGrant({ clientId: 'editor', expiresAt: '2099-01-01T00:00:00Z', maxRowsPerQuery: 5 });
+  let failAt = Infinity;
+  const failing = new Proxy(store, { get: (target, name) => (name !== 'createReader' ? target[name] : (id) => {
+    const reader = target.createReader(id);
+    return { ...reader, read: (request) => { if (--failAt < 0) throw new Error('disk I/O error'); return reader.read(request); } };
+  }) });
+  const recall = createRecall({ store: failing, grantId });
+  const found = (args) => recall.call('search', { query: 'note', limit: 5, ...args }).answer.length;
+  failAt = 2;
+  assert.throws(() => found(), /disk I/);
+  failAt = Infinity;
+  assert.equal(found(), 5);
+  failAt = 2;
+  assert.throws(() => found({ from: at(61) }), /disk I/);
+  failAt = Infinity;
+  // Even a question about today fills the gap the failure left.
+  assert.equal(found({ from: at(1.5) }), 2);
+  for (let n = 0; n <= 60; n++) assert.equal(recall.call('search', { query: `number${n}`, from: at(61) }).answer.length, 1, `note ${n} was lost`);
+  recall.close();
+  store.close();
+});

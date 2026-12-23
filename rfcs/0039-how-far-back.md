@@ -29,7 +29,8 @@ an index on disk." An index on disk would be one more place a Forget has to reac
 
 **`search`** with no `from`, and **`recent`**, answer from the captures made in the
 30 days before the newest one the grant admits. A capture dated in the future
-doesn't count as the newest. Counting from the newest capture, not from now, means that someone
+doesn't count as the newest. A `search` given only `to` counts from there, if it's
+sooner. Counting from the newest capture, not from now, means that someone
 back from six weeks away still finds their last month.
 
 When one of them stops at 30 days and has fewer results than the `limit`, the
@@ -41,8 +42,10 @@ answer carries a second content block, the server's own word, as paging does:
 It doesn't say whether there is anything further back: that could be a capture
 the grant doesn't admit. `search`'s and `recent`'s descriptions say the 30 days too.
 
+**`now`** gives a session only if it was under way in those 30 days.
+
 **The other tools** answer as before, however old the span or the session. A
-session under way as a span begins is whole. `after`, and a session's `id`, may
+session under way as a span begins is whole, however long before it began. `after`, and a session's `id`, may
 name a capture this server hasn't read, if the grant admits it: a client can go on
 where it was after its server restarts.
 
@@ -82,6 +85,11 @@ it's there.
 
 A client that relied on `search` reaching everything with no `from` now gets 30
 days and a line saying how to get the rest. No argument or field changes.
+
+Two answers can differ from 0.1's at the edge of what's in memory. One screen
+captured on both sides of it can be two results of a `search`. And activity in an
+app the grant hides, which is left out when it repeats what came before, is given
+once (its time and state alone) when what came before is over a day before the span.
 
 ## Open questions
 

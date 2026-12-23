@@ -692,7 +692,7 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       read: (request) => read(grantId, request),
       readCaptures: (request) => readCaptures(grantId, request),
       readOutputs: (request) => readOutputs(grantId, request),
-      newest: () => newest(grantId),
+      newest: (request) => newest(grantId, request),
     };
   }
 
@@ -778,11 +778,14 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
   }
 
   /**
-   * When the newest capture the grant admits was made, one dated in the future aside; null when there's
-   * none. A time and nothing served, for a reader to work out how far back to look: nothing is recorded.
+   * When the newest capture the grant admits was made (of one type, or before a time, if given), one
+   * dated in the future aside; null when there's none. A time and nothing served, for a reader to work
+   * out how far back to look: nothing is recorded.
    */
-  function newest(grantId) {
+  function newest(grantId, { captureType = null, capturedBefore = null } = {}) {
     const { clauses, params } = admits(authorizedGrant(grantId), { withhold: true });
+    if (captureType != null) { clauses.push('e.capture_type = ?'); params.push(captureType); }
+    if (capturedBefore != null) { clauses.push('e.captured_at < ?'); params.push(capturedBefore); }
     return db.prepare(`
       SELECT e.captured_at FROM capture_event e WHERE ${clauses.join(' AND ')} AND e.captured_at <= ? ORDER BY e.captured_at DESC LIMIT 1
     `).get(...params, now())?.captured_at ?? null;
@@ -884,8 +887,8 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       clauses.push(`e.source IN (${sources.map(() => '?').join(',')})`);
       params.push(...sources);
     }
-    if (grant.time_from) { clauses.push('e.captured_at >= ?'); params.push(grant.time_from); }
-    if (grant.time_to)   { clauses.push('e.captured_at <= ?'); params.push(grant.time_to); }
+    if (grant.time_from) { clauses.push('+e.captured_at >= ?'); params.push(grant.time_from); }
+    if (grant.time_to)   { clauses.push('+e.captured_at <= ?'); params.push(grant.time_to); }
 
     const apps = JSON.parse(grant.apps);
     const hidden = JSON.parse(grant.hidden_apps);

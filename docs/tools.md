@@ -149,7 +149,7 @@ not refused. Grants made by `pcap` and the app allow 100 captures a read.
 and after set to cap_…". Do that until no second block comes. Nothing is served
 twice or skipped, captures that share a timestamp included, and a capture
 forgotten between two pages doesn't break the place. An `after` that isn't a
-capture the grant admits, or was, is refused.
+capture the grant admits, or one this server read before it was forgotten, is refused.
 
 **`max_chars`** is the most characters of captured text an answer may hold, over
 all its captures. Every tool takes it. A screen can hold thousands of
@@ -173,7 +173,8 @@ grant admits: the last 30 days of them, or as far back as `from` says.
 
 - `query` (string, required): words to look for. Any one of them matches.
 - `from`, `to` (times, optional): search the captures made in that span. With no
-  `from`, it starts 30 days before the newest capture the grant admits.
+  `from`, it starts 30 days before the newest capture the grant admits, or before
+  `to` if that's sooner.
 - `app` (string, optional): one app only.
 - `limit` (integer, default 10).
 

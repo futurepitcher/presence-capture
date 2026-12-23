@@ -18,6 +18,8 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 /** How far back `search` and `recent` look when no time is given. */
 const LOOK_BACK = 30 * DAY;
+/** The longest detour a session takes in (packages/schema/src/sessions.js). */
+const INTERRUPTION = 30_000;
 const YEAR_ZERO = Date.parse('0000-01-01T00:00:00.000Z');
 
 /** A word: letters and digits, as the index splits text. */
@@ -163,6 +165,18 @@ export function openMemory() {
   return memory;
 }
 
+/** Runs `body` in one transaction, undone if it fails. */
+function inOne(memory, body) {
+  memory.exec('BEGIN');
+  try {
+    body();
+    memory.exec('COMMIT');
+  } catch (err) {
+    memory.exec('ROLLBACK');
+    throw err;
+  }
+}
+
 /**
  * Drops the words of these rows from the index. By their row: by anything else, FTS5 reads the whole
  * index for each. It only marks a deleted row's words as gone until its index is merged, so it's
@@ -170,9 +184,9 @@ export function openMemory() {
  */
 export function forgetWords(memory, rows) {
   const drop = memory.prepare('DELETE FROM words WHERE rowid = ?');
-  memory.exec('BEGIN');
-  for (const row of rows) drop.run(row);
-  memory.exec('COMMIT');
+  inOne(memory, () => {
+    for (const row of rows) drop.run(row);
+  });
   memory.exec("INSERT INTO words (words) VALUES ('optimize')");
 }
 
@@ -200,6 +214,8 @@ export function createRecall({ store, grantId }) {
   let afterRevocation = 0;
   /** Memory holds what was captured from this time on; null before anything is read. */
   let loadedFrom = null;
+  /** How far back it was being taken when a read failed, if one did: until it's there, there's a gap. */
+  let unfinished = null;
 
   /**
    * The screens lately seen in each app, at each address: the first capture of each, when it was
@@ -229,16 +245,17 @@ export function createRecall({ store, grantId }) {
       INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (capture_id) DO NOTHING
     `);
-    // Where each capture came from (the envelope doesn't say): dictation is the microphone too,
-    // though its source_app is the app it was typed into.
-    const sourceOf = store.db.prepare('SELECT source FROM capture_event WHERE capture_id = ?');
     const insertWords = memory.prepare('INSERT INTO words (rowid, content) VALUES (?, ?)');
-    memory.exec('BEGIN');
-    for (const { presence_capture_untrusted: { provenance: p, content } } of page) {
-      const { lastInsertRowid: row, changes } = insertDoc.run(p.capture_id, p.sequence, p.captured_at, p.capture_type, sourceOf.get(p.capture_id)?.source ?? null, p.source_app, content, screenOf(p, content, screens));
-      if (content && changes > 0) insertWords.run(row, content);
-    }
-    memory.exec('COMMIT');
+    // Where each capture came from (the envelope doesn't say): dictation is the microphone too, though
+    // its source_app is the app it was typed into. Read first: only memory is touched once it's begun.
+    const sourceOf = store.db.prepare('SELECT source FROM capture_event WHERE capture_id = ?');
+    const captures = page.map(({ presence_capture_untrusted: { provenance: p, content } }) => ({ p, content, source: sourceOf.get(p.capture_id)?.source ?? null }));
+    inOne(memory, () => {
+      for (const { p, content, source } of captures) {
+        const { lastInsertRowid: row, changes } = insertDoc.run(p.capture_id, p.sequence, p.captured_at, p.capture_type, source, p.source_app, content, screenOf(p, content, screens));
+        if (content && changes > 0) insertWords.run(row, content);
+      }
+    });
   }
 
   const revocations = () => store.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS s FROM revocation').get().s;
@@ -258,7 +275,8 @@ export function createRecall({ store, grantId }) {
    * question needs is read: a year unsealed for each agent that starts takes a while, and the egress
    * log names every capture read.
    */
-  function refresh(from = loadedFrom) {
+  function refresh(wanted = loadedFrom) {
+    const from = unfinished !== null && (wanted === null || unfinished < wanted) ? unfinished : wanted;
     if (loadedFrom === null && from !== null) {
       // What was revoked by now is never read, however long the list: only what's revoked from here on can be in memory.
       afterRevocation = revocations();
@@ -267,6 +285,7 @@ export function createRecall({ store, grantId }) {
     if (from !== null && from < loadedFrom) {
       // Further back, up to what memory has: anything newer in sequence is read below.
       const screens = new Map();
+      unfinished = from;
       for (let after = 0; after < afterSequence;) {
         const page = pageOf({ afterSequence: after, capturedFrom: from, capturedBefore: loadedFrom });
         const older = page.filter((e) => e.presence_capture_untrusted.provenance.sequence <= afterSequence);
@@ -275,6 +294,7 @@ export function createRecall({ store, grantId }) {
         after = older.at(-1).presence_capture_untrusted.provenance.sequence;
       }
       loadedFrom = from;
+      unfinished = null;
     }
     // With nothing asked for yet, there's nothing to bring up to date.
     const latest = loadedFrom === null ? 0 : store.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS s FROM capture_event').get().s;
@@ -323,18 +343,33 @@ export function createRecall({ store, grantId }) {
 
   /** As `reach`, and the whole of the session under way at `start`, however long before it began. */
   function reachSession(start) {
+    const earlier = () => reader().newest({ captureType: 'activity', capturedBefore: loadedFrom });
     reach(start);
-    for (;;) {
+    // What was under way is what the last activity before says, however long before.
+    if (!memory.prepare("SELECT 1 FROM doc WHERE capture_type = 'activity' AND captured_at < ? LIMIT 1").get(start)) {
+      const last = earlier();
+      if (last !== null) reach(last);
+    }
+    for (let step = DAY; ; step *= 2) {
+      const first = memory.prepare("SELECT captured_at FROM doc WHERE capture_type = 'activity' ORDER BY captured_at LIMIT 1").get()?.captured_at;
       const under = sessions().find((s) => s.ended_at === null || s.ended_at > start);
-      const first = memory.prepare("SELECT captured_at FROM doc WHERE capture_type = 'activity' ORDER BY captured_at LIMIT 1").get();
-      // Something came before it, or nothing did for a day.
-      if (!under || under.started_at > first.captured_at || loadedFrom <= before(under.started_at, DAY)) return;
-      reach(under.started_at);
+      // Something else came first, for longer than an interruption a session takes in (cases/sessions.json).
+      if (!under || Date.parse(under.started_at) - Date.parse(first) >= INTERRUPTION) return;
+      const last = earlier();
+      if (last === null) return;
+      const from = before(first, step);
+      reach(from < last ? from : last);
     }
   }
 
-  /** Where `search` and `recent` start when no time is given: 30 days before the newest capture the grant admits. */
-  const lookBack = () => before(reader().newest() ?? new Date().toISOString(), LOOK_BACK);
+  /**
+   * Where `search` and `recent` start when no time is given: 30 days before the newest capture the grant
+   * admits, or before `until` if that's sooner.
+   */
+  function lookBack(until = '9999-12-31T23:59:59.999Z') {
+    const newest = reader().newest() ?? new Date().toISOString();
+    return before(until < newest ? until : newest, LOOK_BACK);
+  }
 
   /**
    * Served by id, through the grant, in the order ranked. Every answer goes
@@ -405,7 +440,7 @@ export function createRecall({ store, grantId }) {
       const only = inApp(appArg(app));
       const [since, until, max] = [timeArg(from, 'from', null), timeArg(to, 'to', '9999-12-31T23:59:59.999Z'), limitArg(limit, 10)];
       if (words.length === 0) return { answer: serve('search', query, []) };
-      const start = since ?? lookBack();
+      const start = since ?? lookBack(until);
       reach(start);
       const match = words.map((w) => `"${w}"`).join(' OR ');
       const rows = memory.prepare(`
@@ -476,9 +511,11 @@ export function createRecall({ store, grantId }) {
      * newest first, so a grant's row cap drops the oldest.
      */
     now() {
-      reachSession(lookBack());
+      const start = lookBack();
+      reachSession(start);
       return consistent(() => {
-        const session = sessions().at(-1) ?? null;
+        // Of the last 30 days, as search is, whatever memory holds: older than that isn't now.
+        const session = sessions().filter((s) => s.ended_at === null || s.ended_at > start).at(-1) ?? null;
         const end = session?.ended_at ?? '9999-12-31T23:59:59.999Z';
         const latest = memory.prepare("SELECT capture_id FROM shown WHERE capture_type = 'activity' ORDER BY captured_at DESC, sequence DESC LIMIT 1").get();
         const screen = memory.prepare(`

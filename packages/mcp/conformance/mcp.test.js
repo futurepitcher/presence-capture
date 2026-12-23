@@ -438,6 +438,7 @@ test('recall: search and recent look back 30 days from the newest capture and sa
   assert.deepEqual(new Set(ids(envelopesFrom(far))), new Set(['the boat quote, from last week', 'the boat quote, from spring']));
   assert.equal(far.result.content.length, 1);
   assert.ok(everRead(admin).has(spring));
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'boat', to: days(190) }))), ['the boat quote, from spring'], 'with only an end, it looked back from the newest capture');
   // What was read for that question doesn't widen the next.
   assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'boat' }))), ['the boat quote, from last week']);
 
@@ -455,6 +456,22 @@ test('recall: a grant for a time long past is searched there, and a capture date
 }, async ({ rpc }) => {
   assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'note' }))), ['an old note']);
 }));
+
+test('recall: a session is the same whatever was asked before it, over days of quiet and a short detour', async () => {
+  const quiet = [activity(8 * 24 * 60, 'Xcode', 'app'), activity(5 * 24 * 60, 'Xcode', 'app'), activity(2 * 24 * 60, 'Mail', 'Inbox')];
+  // Memory for this span begins a day before it: inside a detour of ten seconds.
+  const detour = [activity(4 * 24 * 60, 'Xcode', 'app'), activity(3 * 24 * 60, 'Mail', 'Inbox'), activity(3 * 24 * 60 - 1 / 6, 'Xcode', 'app'), activity(24 * 60, 'Notes', 'Plan')];
+  for (const [seed, span] of [[quiet, { from: days(4.5), to: days(3) }], [detour, { from: ago(2 * 24 * 60 - 0.05), to: days(1.5) }]]) {
+    await withServer({ seed }, async ({ rpc, admin }) => {
+      const first = admin.db.prepare('SELECT capture_id FROM capture_event ORDER BY sequence LIMIT 1').get().capture_id;
+      const fresh = resultOf(await call(rpc, 'sessions', span)).sessions;
+      assert.deepEqual(fresh.map((s) => s.id), [`ses_${first}`]);
+      await call(rpc, 'search', { query: 'anything' });
+      assert.deepEqual(resultOf(await call(rpc, 'sessions', span)).sessions, fresh, 'an earlier question changed the answer');
+      assert.equal(resultOf(await call(rpc, 'session', { id: fresh[0].id })).session?.id, fresh[0].id);
+    });
+  }
+});
 
 test('recall: how far back an answer looked says nothing of a capture the grant does not admit', () => withServer({
   seed: [['standard', 'a note', { capturedAt: days(50) }], ['sacred_mode', 'a private hour', { capturedAt: days(2) }], ['sensitive', 'a password', { capturedAt: days(1) }]],
