@@ -38,6 +38,8 @@ session's id): only what comes after it, in the tool's own order (`captured_at`,
 then `sequence`). It must name a capture this server has read under the grant,
 or `-32602`. A capture revoked since still marks its place. The server keeps its
 time and sequence, which revocation leaves in the store too, and nothing else.
+With `after` and no `from`, there's no default `from`: a page goes on from where
+the last ended, not from an hour before now.
 
 **When there's more**, the result's `content` has a second text block: "There is
 more. For the next page, call <tool> again with the same arguments and after set
@@ -52,8 +54,8 @@ answer, over all its envelopes. If they hold more, each is given room, shortest
 first: its own length, or an equal share of what's left, whichever is less. One
 given less than its length is cut to a run of that many code points and gains
 `truncated_from`, its length before. The run is the beginning. For `search` it
-starts a quarter of its length before the first word of the query in the text,
-moved so that it lies within the text. No envelope is dropped.
+starts a quarter of its length before the first word of the query in the text
+(in any case, accents aside), moved so that it lies within the text. No envelope is dropped.
 
 **`search`** gives one capture of each screen, the best match. A `screen_text`
 capture is of an earlier capture's screen when they have the same `source_app` and
