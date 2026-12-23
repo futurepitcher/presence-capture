@@ -422,7 +422,8 @@ made by `pcap` or the app limits:
 | Captures per read | 100 | no option |
 
 `pcap grant add` and `pcap connect` take those options
-([connect.md](connect.md)).
+([connect.md](connect.md)). The app's own Connect an Agent… can hide apps too, with
+**Hide Apps…**.
 
 **An app the grant doesn't show leaves its time, and nothing else.** Its screen
 text is never served, found or indexed. Its `activity` captures are served with no

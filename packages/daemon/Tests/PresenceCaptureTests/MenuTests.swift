@@ -39,6 +39,10 @@ final class MenuTests: XCTestCase {
 
     // MARK: Connect an Agent
 
+    func testAnAppThatIsNotOnThisMacIsShownByItsId() {
+        XCTAssertEqual(ConnectAgent.appName("org.example.not-installed"), "org.example.not-installed")
+    }
+
     func testAGrantLeftActiveIsAlwaysSaidWithItsCommand() {
         let left = Connection(grantId: "grn_new", expiresAt: now, backup: nil, revoked: nil,
                               stillActive: ("grn_old", "it's in another store, /other/store.sqlite", "pcap grant revoke grn_old --store /other/store.sqlite"))
@@ -96,7 +100,8 @@ final class MenuTests: XCTestCase {
         XCTAssertEqual(AgentsReadView.scope(grant("cursor", expires: 1, types: ["screen_text", "activity"])), "standard · screen text, activity · up to 100 a read")
         var limited = grant("cursor", expires: 1)
         (limited.apps, limited.hiddenApps) = (["com.apple.Safari"], ["com.apple.MobileSMS"])
-        XCTAssertEqual(AgentsReadView.scope(limited), "standard · every kind · only com.apple.Safari · never com.apple.MobileSMS · up to 100 a read")
+        XCTAssertEqual(AgentsReadView.scope(limited, appName: { $0 == "com.apple.MobileSMS" ? "Messages" : $0 }),
+                       "standard · every kind · only com.apple.Safari · hidden from it: Messages · up to 100 a read")
         XCTAssertEqual(AgentsReadView.summary(line("2026-10-14", "cursor", "search", rows: 3, types: ["screen_text": 2, "audio_transcript": 1])),
                        "2 reads, 3 items: 2 screen text, 1 audio transcript")
         XCTAssertEqual(AgentsReadView.summary(line("2026-10-14", "cursor", "index", rows: 1800, types: ["screen_text": 1800])),
