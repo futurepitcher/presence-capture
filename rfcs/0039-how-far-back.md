@@ -16,9 +16,9 @@ it's asked about.
 
 A server's index lives in its memory (ADR 0008), so each one builds it again. In
 0.1 the first call reads everything the grant admits. On a synthetic year of
-219,000 captures that took the reference 203 seconds, longer than MCP clients
+219,000 captures that took the reference 218 seconds, longer than MCP clients
 usually wait. Most of that was a mistake in how pages were read, but with it
-fixed a year still takes about 17 seconds, takes memory for as long as the agent
+fixed a year still takes about 20 seconds, takes memory for as long as the agent
 runs, and writes about 5 MB of capture ids to the egress log, each time an agent
 starts. Most questions are about today, or this month.
 
