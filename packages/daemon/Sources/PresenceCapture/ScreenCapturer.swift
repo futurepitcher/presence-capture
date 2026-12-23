@@ -19,8 +19,9 @@ actor ScreenCapturer {
     /// read here at once, not through this actor (which a capture under way holds, in Accessibility
     /// or OCR, for as long as they take).
     private let holding: HoldState
-    /// The image hash last kept, by window: an unchanged window isn't kept again.
-    private var lastKept: [CGWindowID: String] = [:]
+    /// The image hash last kept, by window, and when what it shows was: an unchanged window isn't kept
+    /// again, for a while (`keptAgainAfter`).
+    private var lastKept: [CGWindowID: (hash: String, at: Date)] = [:]
     /// The capture last kept of each window in this stretch, when, and a fingerprint of what it held
     /// (never the text): an image that changed without its words changing (a caret, an animation, a
     /// video) isn't kept again, for a while.
@@ -35,8 +36,8 @@ actor ScreenCapturer {
         var idle: Bool
     }
     private var stretch: (Stretch, seen: Date)?
-    /// Words that haven't changed are kept again after this long, so a page read all afternoon is in
-    /// each hour of it.
+    /// What hasn't changed is kept again after this long, so a page read all afternoon is in each hour
+    /// of it, and in the session that comes back to it.
     private static let keptAgainAfter: TimeInterval = 600
     /// Counts for the hourly log line: never what was read.
     private(set) var frames = 0
@@ -44,8 +45,12 @@ actor ScreenCapturer {
     private(set) var readMs = 0.0
     private(set) var axReads = 0
 
-    init(store: CaptureStore, holding: HoldState = HoldState(), log: @escaping @Sendable (String) -> Void) {
+    /// How often `tick` is called, in seconds.
+    private let interval: TimeInterval
+
+    init(store: CaptureStore, holding: HoldState = HoldState(), interval: TimeInterval = 5, log: @escaping @Sendable (String) -> Void) {
         self.store = store
+        self.interval = interval
         self.holding = holding
         self.log = log
     }
@@ -99,7 +104,13 @@ actor ScreenCapturer {
         let focusedNow = FrontWindow.of(Set(windows.map(\.windowID)), pid: pid, frontToBack: listedWindows())
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) >= ActivityCapturer.idleAfter
         let now = Stretch(pid: pid, window: focusedNow, title: windows.first { $0.windowID == focusedNow }?.title, holds: holds, idle: idle)
-        if stretch?.0 != now || Date().timeIntervalSince(stretch?.seen ?? .distantPast) > 20 { lastText = [:] }
+        if let (was, seen) = stretch, Date().timeIntervalSince(seen) <= max(20, 4 * interval) {
+            // Retitled, the window in front is another page: the rest are as they were.
+            if (was.pid, was.window, was.holds, was.idle) != (now.pid, now.window, now.holds, now.idle) { lastText = [:] }
+            else if was.title != now.title, let focusedNow { lastText[focusedNow] = nil }
+        } else {
+            lastText = [:]
+        }
         stretch = (now, Date())
         for window in windows {
             let title = window.title ?? ""
@@ -125,7 +136,7 @@ actor ScreenCapturer {
             guard currentTitle(window.windowID) == title else { continue }
             let hash = OCR.hash(image)
             // Unchanged since it was last kept: dropped, not stored (R7).
-            if lastKept[window.windowID] == hash { continue }
+            if let last = lastKept[window.windowID], last.hash == hash, observedAt.timeIntervalSince(last.at) < Self.keptAgainAfter { continue }
             let focused = window.windowID == FrontWindow.of(Set(windows.map(\.windowID)), pid: pid, frontToBack: listedWindows())
             // The app's own text first, where it exposes it for this window: exact, and no OCR.
             // Only the focused window can be read this way, and only what's visible in it.
@@ -146,7 +157,7 @@ actor ScreenCapturer {
             guard stillOn(pid, since: holds), currentTitle(window.windowID) == title, let text else { continue }
             // Nothing in it to keep: remembered as read, so an unchanged blank window isn't read again.
             guard !text.isEmpty else {
-                lastKept[window.windowID] = hash
+                lastKept[window.windowID] = (hash, observedAt)
                 continue
             }
             // A page's address only where the browser says it (never inferred from what's on screen),
@@ -167,7 +178,7 @@ actor ScreenCapturer {
             // forgotten since): nothing new to keep.
             if let last = lastText[window.windowID], last.digest == digest,
                observedAt.timeIntervalSince(last.at) < Self.keptAgainAfter, try store.contentText(last.captureId) != nil {
-                lastKept[window.windowID] = hash
+                lastKept[window.windowID] = (hash, last.at)
                 continue
             }
             let captureId: String
@@ -190,7 +201,7 @@ actor ScreenCapturer {
             }
             // Remembered only once it's kept: a window whose text was refused (its moment was
             // forgotten), or not written at all, is read again while it's on screen.
-            lastKept[window.windowID] = hash
+            lastKept[window.windowID] = (hash, observedAt)
             lastText[window.windowID] = (captureId, digest, observedAt)
             frames += 1
         }
