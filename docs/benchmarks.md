@@ -144,6 +144,8 @@ the conformance suite's
 The release plan's live checks are run on the maintainer's Mac and recorded
 here before 0.1.0:
 - the live forget check (above);
-- the seven-day soak (CPU, memory, store growth);
+- the seven-day soak (CPU, memory, store growth), with
+  [`scripts/soak.mjs`](https://github.com/futurepitcher/presence-capture/blob/main/scripts/soak.mjs):
+  `node scripts/soak.mjs --days 7` beside the running app;
 - the screenpipe parity trial;
 - dictation latency.
