@@ -6,8 +6,7 @@ connect an agent, you give it that grant and add `pcap-mcp` to its MCP
 settings. Two ways do both at once, and they run the same code:
 
 - the menu: **Connect an Agent**, then Claude Code…, Claude Desktop…, Cursor…, Codex…
-  or Gemini CLI…
-  (the set-up window has the same three buttons);
+  or Gemini CLI… (the set-up window has a button for each);
 - the command line: `pcap connect <claude-code|claude-desktop|cursor|codex|gemini-cli>`.
 
 For any other MCP client, see [Other clients](#other-clients). For what an agent
@@ -119,7 +118,8 @@ command = "/Applications/Presence Capture.app/Contents/MacOS/pcap-mcp"
 args = ["--grant", "grn_…", "--store", "/Users/you/Library/Application Support/Presence Capture/store.sqlite"]
 ```
 
-The rest of the file stays as it was, comments included. New Codex sessions have
+The rest of the file stays as it was, comments included, and so do other settings
+you put in this table, such as `enabled_tools`. New Codex sessions have
 it. If the file says its servers in a way Connect can't be sure of (inline, with
 dotted keys, or an entry of ours with an `env`), it changes nothing and says why:
 add the entry by hand.

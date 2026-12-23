@@ -192,6 +192,23 @@ final class ConnectTests: XCTestCase {
         XCTAssertEqual(after.components(separatedBy: "[mcp_servers.presence-capture]").count, 2, after)
         XCTAssertFalse(after.contains(first.grantId), after)
         XCTAssertTrue(after.hasPrefix("# at work\n[profiles.work]\nmodel = \"gpt\"\n\n[mcp_servers.presence-capture]\n"), after)
+        XCTAssertTrue(after.hasSuffix("]\nenabled = true\n"), "a setting of the person's own was dropped: \(after)")
+    }
+
+    func testCodexsEntryIsFoundHoweverItsHeaderIsWrittenAndWhatFollowsIsKept() throws {
+        for header in ["[mcp_servers.presence-capture] # see [notes]", "[ \"mcp_servers\" . 'presence-capture' ]"] {
+            for next in ["[projects.\"/Users/me/a, b=c\"]", "[profiles.work] # model=o3, high [fast]", "[[other]]", "# the end"] {
+                let text = "\(header)\ncommand = \"x\"\nargs = [\"--grant\", \"grn_old\"]\nenabled_tools = [\n  \"search\", # only\n]\n\n\(next)\n"
+                let file = try write(text, to: .codex)
+                let plan = try connector().plan(.codex, entry: entry("grn_new"))
+                XCTAssertEqual(plan.replacing, "grn_old", text)
+                try connector().apply(plan)
+                let after = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertTrue(after.hasPrefix("\(next)\n\n[mcp_servers.presence-capture]\ncommand = "), after)
+                XCTAssertTrue(after.hasSuffix("\nenabled_tools = [\n  \"search\", # only\n]\n"), after)
+                XCTAssertFalse(after.contains("grn_old"), after)
+            }
+        }
     }
 
     func testACodexConfigThisCantBeSureOfIsLeftAlone() throws {
@@ -203,6 +220,7 @@ final class ConnectTests: XCTestCase {
             "[mcp_servers.presence-capture]\ncommand = \"x\"\nargs = ['--grant', 'grn_old']\n",
             "[mcp_servers.presence-capture]\ncommand = \"x\"\n[mcp_servers.\"presence-capture\"]\ncommand = \"y\"\n",
             "note = \"\"\"\nnever closed\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\nenv.HOME = \"/other\"\n",
             "model = \"gpt\"\r\n",
         ] {
             let file = try write(text, to: .codex)
