@@ -373,6 +373,39 @@ final class ConnectTests: XCTestCase {
         XCTAssertEqual(try store.grants().filter { $0.isActive() }.map(\.grantId), [shown.grant.grantId], "a replaced grant can still read")
     }
 
+    func testAppsStayHiddenWhenTheEntryWasRemovedOrAnOlderOnePutBack() throws {
+        let store = try store()
+        func connect(_ hiding: HiddenApps) throws -> (plan: ConnectPlan, grant: GrantInfo) {
+            var shown: ConnectPlan?
+            let made = try XCTUnwrap(try connector().connect(.cursor, store: store, grant: grant(.cursor), keepLimits: true, hiding: hiding, entry: entry, confirm: { plan in
+                shown = plan
+                return true
+            }))
+            return (try XCTUnwrap(shown), try XCTUnwrap(try store.grants().first { $0.grantId == made.grantId }))
+        }
+        let file = try connect(HiddenApps()).plan.file
+        let first = try Data(contentsOf: file)
+        // Grants are ordered by when they were issued, to the millisecond.
+        Thread.sleep(forTimeInterval: 0.01)
+        XCTAssertEqual(try connect(choice(["com.apple.MobileSMS"])).grant.hiddenApps, ["com.apple.MobileSMS"])
+
+        try first.write(to: file)
+        Thread.sleep(forTimeInterval: 0.01)
+        let restored = try connect(HiddenApps())
+        XCTAssertEqual(restored.grant.hiddenApps, ["com.apple.MobileSMS"], "putting an older config back showed a hidden app")
+        XCTAssertEqual(restored.plan.hiddenApps, ["com.apple.MobileSMS"])
+
+        try FileManager.default.removeItem(at: file)
+        Thread.sleep(forTimeInterval: 0.01)
+        XCTAssertEqual(try connect(HiddenApps()).grant.hiddenApps, ["com.apple.MobileSMS"], "removing the entry showed a hidden app")
+
+        try FileManager.default.removeItem(at: file)
+        Thread.sleep(forTimeInterval: 0.01)
+        let shown = try connect(choice([], unticked: ["com.apple.MobileSMS"], from: ["com.apple.MobileSMS"]))
+        XCTAssertEqual(shown.grant.hiddenApps, [])
+        XCTAssertEqual(shown.plan.shownAgain, ["com.apple.MobileSMS"])
+    }
+
     func testLimitsTheWindowDoesNotShowAreKeptAndSaid() throws {
         let store = try store()
         var limited = grant(.codex)
@@ -396,6 +429,8 @@ final class ConnectTests: XCTestCase {
         XCTAssertEqual(hiding.applied(to: ["org.example.Mail"]), ["org.example.Mail", "org.example.Notes"])
         XCTAssertEqual(HiddenApps().applied(to: ["org.example.Mail"]), ["org.example.Mail"])
         XCTAssertEqual(HiddenApps().applied(to: []), [])
+        // Left ticked, it's hidden even if the grant it was hidden by was replaced while the list was open.
+        XCTAssertEqual(choice(["org.example.Mail"], from: ["org.example.Mail"]).applied(to: ["org.example.Chat"]), ["org.example.Chat", "org.example.Mail"])
     }
 
     func testTheListOfAppsHasTheHiddenOnesFirstAndEachAppOnce() {

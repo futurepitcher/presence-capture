@@ -14,10 +14,11 @@ public struct HiddenApps: Equatable, Sendable {
 
     public init() {}
 
-    /// Notes what differs between `choices`, as the person left them, and `hidden`, what they were
-    /// shown as hidden.
+    /// Notes `choices`, as the person left them, from a list that showed `hidden` as hidden. Every app
+    /// left ticked is one to hide, whatever is hidden by the time it's applied; one left unticked is
+    /// only shown again if it was ticked.
     public mutating func choose(_ choices: [AppChoice], from hidden: [String]) {
-        for app in choices where app.isHidden != Self.contains(hidden, app.id) {
+        for app in choices where app.isHidden || Self.contains(hidden, app.id) {
             hide.removeAll { Self.same($0, app.id) }
             show.removeAll { Self.same($0, app.id) }
             if app.isHidden { hide.append(app.id) } else { show.append(app.id) }

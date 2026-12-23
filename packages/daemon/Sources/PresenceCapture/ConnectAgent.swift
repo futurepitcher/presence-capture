@@ -155,6 +155,7 @@ enum ConnectAgent {
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Hide Apps…")
+        NSApp.activate(ignoringOtherApps: true)
         let answer = alert.runModal()
         hideApps = answer == .alertThirdButtonReturn
         return answer == .alertFirstButtonReturn
@@ -193,7 +194,7 @@ enum ConnectAgent {
     private static func showApps(_ client: Client, _ choices: inout [AppChoice], another: inout Bool) -> Bool {
         let alert = NSAlert()
         alert.messageText = "Which apps should \(client.name) not see?"
-        var said = ["Nothing captured in an app you tick is given to \(client.name). It can still tell you were in an app it isn't shown, but not which. What the Mac hears isn't tied to an app, so it isn't hidden.",
+        var said = ["Nothing captured in an app you tick is given to \(client.name). It can still tell you were in an app it isn't shown, but not which. Speech from the microphone or the Mac's sound isn't tied to an app, so it isn't hidden.",
                     "Capture goes on as before, and other agents aren't changed. You're shown the change again before it's made."]
         if choices.isEmpty { said.append("Nothing has been captured in an app yet. Another App… picks one from this Mac.") }
         alert.informativeText = said.joined(separator: "\n\n")
@@ -207,6 +208,7 @@ enum ConnectAgent {
         alert.addButton(withTitle: "Done")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Another App…")
+        NSApp.activate(ignoringOtherApps: true)
         let answer = alert.runModal()
         for (index, box) in boxes.enumerated() { choices[index].isHidden = box.state == .on }
         another = answer == .alertThirdButtonReturn

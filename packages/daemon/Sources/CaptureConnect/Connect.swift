@@ -528,7 +528,8 @@ extension Connector {
     ///
     /// `hiding` is what the person changed about the apps hidden from the agent, on top of those
     /// limits. Given, the caller shows the plan's `hiddenApps` and `shownAgain`, and the notes leave
-    /// hidden apps to it.
+    /// hidden apps to it. It starts from the last connection's hidden apps even when the config no longer
+    /// has that entry (it was removed, or an older copy put back).
     public func connect(_ client: Client, store: CaptureStore, grant asked: NewGrant, keepLimits: Bool = false, hiding: HiddenApps? = nil,
                         entry: (String) -> ServerEntry, confirm: (ConnectPlan) throws -> Bool) throws -> Connection? {
         // Before a grant is issued: one issued for nothing would only be withdrawn again.
@@ -536,8 +537,10 @@ extension Connector {
         var (grant, notes) = (asked, [String]())
         var hidden: [String] = []
         let replacing = try plan(client, entry: entry("")).replacing
-        if let replacing {
-            if let was = try store.grants().first(where: { $0.grantId == replacing }) {
+        let grants = try store.grants()
+        let replaced = replacing.flatMap { id in grants.first { $0.grantId == id } }
+        if replacing != nil {
+            if let was = replaced {
                 if keepLimits { (grant.apps, grant.hiddenApps, grant.captureTypes, grant.sources) = (was.apps, was.hiddenApps, was.captureTypes, was.sources) }
                 hidden = was.hiddenApps
                 let limits = Self.limits(was, hiddenApps: !keepLimits || hiding == nil)
@@ -548,7 +551,17 @@ extension Connector {
                 notes = ["The grant of the connection it replaces isn't in this store, so any limits it had aren't known, and aren't kept."]
             }
         }
-        if let hiding { grant.hiddenApps = hiding.applied(to: grant.hiddenApps) }
+        if let hiding {
+            if replaced == nil || replaced?.revokedAt != nil, let last = grants.first(where: { $0.clientId == grant.clientId && $0.grantId != replacing }) {
+                hidden += last.hiddenApps.filter { !HiddenApps.contains(hidden, $0) }
+                grant.hiddenApps = hidden
+                let limits = Self.limits(last, hiddenApps: false)
+                if replacing == nil, !limits.isEmpty { notes.append("Its last connection was limited, and this one isn't. It was given: \(limits).") }
+            }
+            grant.hiddenApps = hiding.applied(to: grant.hiddenApps)
+        }
+        // Not said of one the grant's other limits still keep from it.
+        let given = { [apps = grant.apps] (id: String) in apps.contains("*") || HiddenApps.contains(apps, id) }
         let grantId = try store.issueGrant(grant)
         let new = entry(grantId)
         func withdraw(after reason: String) throws {
@@ -560,7 +573,7 @@ extension Connector {
         let made: (plan: ConnectPlan, backup: URL?)?
         do {
             made = try confirmAndApply(client, entry: new, replacing: replacing, notes: notes, hiddenApps: grant.hiddenApps,
-                                       shownAgain: hidden.filter { !HiddenApps.contains(grant.hiddenApps, $0) }, confirm: confirm)
+                                       shownAgain: hidden.filter { !HiddenApps.contains(grant.hiddenApps, $0) && given($0) }, confirm: confirm)
         } catch {
             try withdraw(after: "\(error)")
             throw error
