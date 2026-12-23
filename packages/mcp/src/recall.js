@@ -16,6 +16,9 @@ import { sessionsOf } from '@presence-capture/schema';
 
 const HOUR = 3_600_000;
 
+/** A word: letters and digits, as the index splits text. */
+const WORD = /[\p{L}\p{N}]+/gu;
+
 /** What a session's id is: this, then the id of the activity capture that began it (sessions.js). */
 const SESSION_ID = 'ses_';
 
@@ -25,7 +28,7 @@ const SAME_SCREEN = 0.8;
 const SCREENS_REMEMBERED = 4;
 
 /** A screen's words, for telling whether it's one seen before: without those that are only digits, so a clock or a counter that ticked doesn't make a new screen. */
-const screenWords = (text) => new Set((text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => /\p{L}/u.test(w)));
+const screenWords = (text) => new Set((text.match(WORD) ?? []).filter((w) => /\p{L}/u.test(w)));
 
 /** Whether two screens' words are mostly the same: those in both, of those in either. */
 function sameScreen(a, b) {
@@ -66,10 +69,56 @@ function appArg(value) {
   return value;
 }
 
+/** How many characters of captured text an answer may hold in all; null for as many as there are. */
+function maxCharsArg(value) {
+  if (value == null) return null;
+  if (!Number.isInteger(value) || value < 1) throw new RangeError('max_chars must be a whole number, 1 or more');
+  return value;
+}
+
+/**
+ * Cuts the captured text in an answer to `max` characters (code points) in
+ * all. The short ones are kept whole, and the long ones share what's left
+ * equally. A text that's cut says how long it was (`truncated_from`), and is
+ * its beginning, or for a search the part around the first word it was found by.
+ */
+function fit(envelopes, max, words = []) {
+  const texts = envelopes.map((e) => [...(e.presence_capture_untrusted.content ?? '')]);
+  if (texts.reduce((sum, t) => sum + t.length, 0) <= max) return envelopes;
+  const room = new Array(texts.length).fill(0);
+  let left = max;
+  const shortestFirst = texts.map((_, i) => i).sort((a, b) => texts[a].length - texts[b].length || a - b);
+  shortestFirst.forEach((i, done) => {
+    room[i] = Math.min(texts[i].length, Math.floor(left / (texts.length - done)));
+    left -= room[i];
+  });
+  return envelopes.map((e, i) => {
+    const text = texts[i];
+    if (room[i] === text.length) return e;
+    // A quarter of it before the word, so what led up to it shows too.
+    const start = Math.max(0, Math.min(firstWord(text, words) - Math.floor(room[i] / 4), text.length - room[i]));
+    return { presence_capture_untrusted: { ...e.presence_capture_untrusted, content: text.slice(start, start + room[i]).join(''), truncated_from: text.length } };
+  });
+}
+
+/** Where the first of these words is in a text, given and answered in characters; 0 when none is. */
+function firstWord(text, words) {
+  const wanted = new Set(words.map((w) => w.toLowerCase()));
+  if (wanted.size === 0) return 0;
+  for (let i = 0; i < text.length;) {
+    let end = i;
+    while (end < text.length && /[\p{L}\p{N}]/u.test(text[end])) end += 1;
+    if (end > i && wanted.has(text.slice(i, end).join('').toLowerCase())) return i;
+    i = end + 1;
+  }
+  return 0;
+}
+
 function limitArg(value, fallback) {
   if (value == null) return fallback;
   if (!Number.isInteger(value) || value < 1) throw new RangeError('limit must be a whole number, 1 or more');
-  return value;
+  // No store holds a billion, and SQLite takes no number past its own.
+  return Math.min(value, 1_000_000_000);
 }
 
 /**
@@ -229,7 +278,7 @@ export function createRecall({ store, grantId }) {
     /** Keyword search, ranked by BM25: any word of the query. Of one screen captured many times, the best match alone. */
     search({ query, from, to, app, limit } = {}) {
       if (typeof query !== 'string') throw new RangeError('query must be text');
-      const words = query.match(/[\p{L}\p{N}]+/gu) ?? [];
+      const words = query.match(WORD) ?? [];
       const only = inApp(appArg(app));
       if (words.length === 0) return { answer: serve('search', query, []) };
       const match = words.map((w) => `"${w}"`).join(' OR ');
@@ -387,8 +436,11 @@ export function createRecall({ store, grantId }) {
       if (typeof name !== 'string' || !Object.hasOwn(tools, name)) throw new Error(`unknown tool: ${name}`);
       const tool = tools[name];
       refresh();
+      const max = maxCharsArg(args?.max_chars);
       const { answer, next = null } = tool(args ?? {});
-      return { answer, next };
+      if (max === null) return { answer, next };
+      const words = name === 'search' ? args.query.match(WORD) ?? [] : [];
+      return { answer: Array.isArray(answer) ? fit(answer, max, words) : { ...answer, envelopes: fit(answer.envelopes, max) }, next };
     },
     close: () => memory.close(),
   };

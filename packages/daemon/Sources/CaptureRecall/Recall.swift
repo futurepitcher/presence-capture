@@ -50,7 +50,24 @@ public final class Recall {
     /// Runs a tool, after bringing memory up to date with the store.
     public func call(_ name: String, _ args: [String: Any]) throws -> Answer {
         guard ["search", "recent", "timeline", "transcript", "now", "session", "sessions"].contains(name) else { throw ToolError.unknown(name) }
+        let max = try whole(args, "max_chars")
         try refresh()
+        let answer = try run(name, args)
+        guard let max else { return answer }
+        let words = name == "search" ? Self.words(args["query"] as? String ?? "") : []
+        switch answer.json {
+        case .array(let envelopes): return Answer(.array(Fit.fit(envelopes, to: max, around: words)), next: answer.next)
+        case .object(let fields):
+            let fitted = fields.map { field -> (String, CanonicalJSON) in
+                guard field.0 == "envelopes", case .array(let envelopes) = field.1 else { return field }
+                return (field.0, .array(Fit.fit(envelopes, to: max)))
+            }
+            return Answer(.object(fitted), next: answer.next)
+        default: return answer
+        }
+    }
+
+    private func run(_ name: String, _ args: [String: Any]) throws -> Answer {
         switch name {
         case "search": return Answer(.array(try search(args)))
         case "recent": return Answer(.array(try recent(args)))
@@ -344,9 +361,15 @@ public final class Recall {
     }
 
     private func limit(_ args: [String: Any], _ fallback: Int) throws -> Int {
-        guard let value = args["limit"], !(value is NSNull) else { return fallback }
+        // No store holds a billion: one more than the limit is asked for, and mustn't overflow.
+        try whole(args, "limit").map { min($0, 1_000_000_000) } ?? fallback
+    }
+
+    /// A whole number, 1 or more; nil when it's not given.
+    private func whole(_ args: [String: Any], _ name: String) throws -> Int? {
+        guard let value = args[name], !(value is NSNull) else { return nil }
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-              let whole = Int(exactly: number.doubleValue), whole >= 1 else { throw ToolError.invalid("limit must be a whole number, 1 or more") }
+              let whole = Int(exactly: number.doubleValue), whole >= 1 else { throw ToolError.invalid("\(name) must be a whole number, 1 or more") }
         return whole
     }
 }

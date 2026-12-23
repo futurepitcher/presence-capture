@@ -95,6 +95,7 @@ Every capture leaves the server inside an envelope:
 | `privacy_level` | `standard`, `sensitive` or `excluded`. A grant admits `standard` unless you chose more. `sacred_mode` is never served |
 | `extraction` | How the text was read: `accessibility`, `ocr`, `asr` (speech) or `none` |
 | `content` | The captured text. `null` for a capture with no text, such as the audio segment a transcript came from |
+| `truncated_from` | Only when `content` was cut to fit `max_chars`: how many characters it has in the store |
 
 An `activity` capture's `content` is itself JSON text, such as
 `{"app":"Xcode","state":"active","window":"Recall.swift"}`. `state` is `active`,
@@ -147,6 +148,17 @@ and after set to cap_…". Do that until no second block comes. Nothing is serve
 twice or skipped, captures that share a timestamp included, and a capture
 forgotten between two pages doesn't break the place. An `after` this server
 hasn't read is refused.
+
+**`max_chars`** is the most characters of captured text an answer may hold, over
+all its captures. Every tool takes it. A screen can hold thousands of
+characters, and a hundred of them are more than most agents can take in at once,
+so set it (`20000`, say) whenever an answer could be long. Short captures are
+kept whole, and long ones share what's left equally. One that's cut carries
+`truncated_from`, how long it was. It's cut to its beginning, or in a search to
+the part around the first word that matched. No capture is dropped to fit, and
+the envelopes themselves (about 300 characters each) aren't counted. With no
+`max_chars`, nothing is cut. The egress log records what the store served, before
+any cut.
 
 **`app`** limits `search`, `recent`, `timeline` and `sessions` to one app, by any
 part of its name, in any case. The name is the bundle ID, so `safari` finds
@@ -268,7 +280,7 @@ Remember What I Dictate on.
 
 ### now
 
-What the person is doing now. It takes no arguments. It returns an object:
+What the person is doing now. It takes only `max_chars`. It returns an object:
 
 - `session`: the latest session, or `null` if there is none yet. A session is a
   stretch of active time in one app and window. It's computed from `activity`
@@ -430,6 +442,7 @@ JSON-RPC `error`.
 | `from` or `to` isn't a valid time | error `-32602` | `from must be an ISO 8601 time` (or `to`) |
 | `limit` isn't a whole number of 1 or more | error `-32602` | `limit must be a whole number, 1 or more` |
 | `device` isn't `input` or `output` | error `-32602` | `device must be input or output` |
+| `max_chars` isn't a whole number of 1 or more | error `-32602` | `max_chars must be a whole number, 1 or more` |
 | `app` isn't text, or is empty | error `-32602` | `app must be text` |
 | `after` isn't a capture this server has read | error `-32602` | `after must be the id of a capture this server has read` (for `sessions`, `after must be a session id` when it isn't one) |
 | `id` isn't text | error `-32602` | `id must be a session id` |

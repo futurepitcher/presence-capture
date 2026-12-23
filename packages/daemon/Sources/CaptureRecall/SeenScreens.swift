@@ -60,9 +60,9 @@ struct SeenScreens {
         return out
     }
 
-    private enum Kind { case letter, number, other }
+    enum Kind { case letter, number, other }
 
-    private static func kind(_ scalar: Unicode.Scalar) -> Kind {
+    static func kind(_ scalar: Unicode.Scalar) -> Kind {
         if scalar.isASCII {
             switch scalar.value {
             case 0x41...0x5A, 0x61...0x7A: return .letter

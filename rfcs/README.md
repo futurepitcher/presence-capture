@@ -31,4 +31,4 @@ a new major version. Adding an optional field or op is a minor change.
 
 ## Index
 
-None yet.
+- [0037: Reading a whole day](0037-whole-day-recall.md) (draft)

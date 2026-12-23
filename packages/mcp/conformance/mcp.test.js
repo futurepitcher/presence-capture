@@ -388,6 +388,41 @@ test('recall: one app is asked for by any part of its name', () => withServer({
   }
 }));
 
+test('recall: an answer fits the characters asked for: short captures whole, long ones cut and said to be', () => {
+  const long = `${'filler '.repeat(300)}the launch date is friday ${'padding '.repeat(300)}`;
+  return withServer({
+    seed: [
+      activity(9, 'Notes', 'Plan'),
+      ['standard', 'launch', { capturedAt: ago(8) }],
+      ['standard', long, { capturedAt: ago(7) }],
+      ['standard', `🚀${'é'.repeat(999)}`, { capturedAt: ago(6), sourceApp: 'com.apple.Safari' }],
+    ],
+  }, async ({ rpc }) => {
+    const inner = (envelopes) => envelopes.map((e) => e.presence_capture_untrusted);
+    const length = (e) => [...(e.content ?? '')].length;
+    for (const [tool, args, list] of [['timeline', { from: ago(60) }, (a) => a], ['recent', {}, (a) => a], ['now', {}, (a) => a.envelopes]]) {
+      const whole = inner(list(resultOf(await call(rpc, tool, args))));
+      assert.ok(whole.every((e) => !('truncated_from' in e)), `${tool} cut an answer nobody limited`);
+      const cut = inner(list(resultOf(await call(rpc, tool, { ...args, max_chars: 500 }))));
+      assert.equal(cut.length, whole.length, `${tool} dropped a capture to fit`);
+      assert.ok(cut.reduce((sum, e) => sum + length(e), 0) <= 500, `${tool} went over what was asked for`);
+      for (const [i, e] of cut.entries()) {
+        assert.deepEqual(e.provenance, whole[i].provenance);
+        assert.equal(e.truncated_from, length(e) === length(whole[i]) ? undefined : length(whole[i]), 'a cut was not said, or was misstated');
+      }
+    }
+    const timeline = inner(envelopesFrom(await call(rpc, 'timeline', { from: ago(60), max_chars: 500 })));
+    assert.equal(JSON.parse(timeline[0].content).window, 'Plan', 'a short capture was cut while long ones had room');
+    assert.equal(timeline[1].content, 'launch');
+    assert.ok(Math.abs(length(timeline[2]) - length(timeline[3])) <= 1, 'the long captures did not share the room');
+    assert.match(timeline[3].content, /^🚀é+$/u, 'a character was cut in two');
+    // A search shows the part that matched, not the top of the page.
+    const [found] = inner(envelopesFrom(await call(rpc, 'search', { query: 'FRIDAY', max_chars: 60 })));
+    assert.ok(found.content.includes('friday'), found.content);
+    for (const max of [0, -1, 1.5, 'many']) assert.equal((await call(rpc, 'recent', { max_chars: max })).error.code, -32602);
+  });
+});
+
 test('recall: a capture made after the server started is found, and a revoked one is gone', () => withServer({
   seed: [['standard', 'the first note']],
 }, async ({ rpc, admin }) => {
