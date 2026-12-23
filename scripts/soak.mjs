@@ -120,7 +120,7 @@ function main() {
 
   const store = resolve(options.store ?? join(homedir(), 'Library/Application Support/Presence Capture/store.sqlite'));
   if (!existsSync(store)) { process.stderr.write(`there's no store at ${store}: open Presence Capture first, or name one with --store\n`); process.exit(2); }
-  const name = options.process ?? 'Presence Capture';
+  const name = options.process ?? 'PresenceCapture';
   if (running(name).length === 0) { process.stderr.write(`${name} isn't running: open it first\n`); process.exit(2); }
 
   const end = Date.now() + number('days', 7) * 86_400_000;

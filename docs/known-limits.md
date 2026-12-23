@@ -77,11 +77,6 @@ Dictation is experimental in 0.1.
   moment between the check and the write can be lost. The config is copied
   aside first.
 
-- **Connecting again starts over.** A grant limited with `--types`, `--apps` or
-  `--hide-apps` is replaced by one with the defaults when you connect the same
-  agent again without them, as the menu does. The change shown first names the
-  grant it replaces.
-
 ## Agents and the log
 
 - **Hiding an app hides what was captured in it, not every trace of it.** An

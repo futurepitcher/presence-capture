@@ -308,6 +308,27 @@ final class ConnectTests: XCTestCase {
         XCTAssertNotNil(grants[0].revokedAt, "a declined connection left its grant readable")
     }
 
+    func testConnectingAgainKeepsTheLimitsThereWereAndSaysSo() throws {
+        let store = try store()
+        var limited = grant(.codex)
+        (limited.hiddenApps, limited.captureTypes, limited.privacyLevels) = (["com.apple.MobileSMS"], ["screen_text"], ["standard", "sensitive"])
+        _ = try connector().connect(.codex, store: store, grant: limited, entry: entry) { plan in
+            XCTAssertEqual(plan.notes, [])
+            return true
+        }
+        let again = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), keepLimits: true, entry: entry) { plan in
+            XCTAssertEqual(plan.notes, ["The limits on the connection it replaces are kept: nothing captured in com.apple.MobileSMS; only screen_text captures."])
+            return true
+        })
+        let kept = try XCTUnwrap(try store.grants().first { $0.grantId == again.grantId })
+        XCTAssertEqual(kept.hiddenApps, ["com.apple.MobileSMS"])
+        XCTAssertEqual(kept.captureTypes, ["screen_text"])
+        XCTAssertEqual(kept.privacyLevels, ["standard"], "a level is asked for each time, never carried on")
+        // Asked to start over, it does.
+        let fresh = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { _ in true })
+        XCTAssertEqual(try store.grants().first { $0.grantId == fresh.grantId }?.hiddenApps, [])
+    }
+
     func testConnectingAgainRevokesTheGrantItReplaces() throws {
         let store = try store()
         let first = try XCTUnwrap(try connector().connect(.cursor, store: store, grant: grant(.cursor), entry: entry) { _ in true })

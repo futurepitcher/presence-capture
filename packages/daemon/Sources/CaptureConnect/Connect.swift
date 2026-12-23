@@ -110,7 +110,7 @@ public struct ConnectPlan: Sendable {
     let replacedArgs: [String]
     let replacedEnv: [String: String]
     /// Anything that changes what the client does with it.
-    public let notes: [String]
+    public internal(set) var notes: [String]
     /// What the change was worked out from: the file's bytes, or for Claude Code its entry. It's
     /// checked again before writing, so a change made meanwhile is never written over unseen.
     let before: Data?
@@ -518,11 +518,22 @@ extension Connector {
     /// again; one that can't be is an error naming it, never left quietly. A config that changed
     /// while the change was shown is worked out and shown again, up to three times.
     ///
-    /// `entry` makes the server entry for the grant.
-    public func connect(_ client: Client, store: CaptureStore, grant: NewGrant, entry: (String) -> ServerEntry,
+    /// `entry` makes the server entry for the grant. With `keepLimits`, the new grant is held to what
+    /// the replaced one was (its apps, kinds and sources), and the plan's notes say so: connecting
+    /// again never quietly shows an agent what it was kept from.
+    public func connect(_ client: Client, store: CaptureStore, grant asked: NewGrant, keepLimits: Bool = false, entry: (String) -> ServerEntry,
                         confirm: (ConnectPlan) throws -> Bool) throws -> Connection? {
         // Before a grant is issued: one issued for nothing would only be withdrawn again.
         try check(client)
+        var (grant, notes) = (asked, [String]())
+        if keepLimits, let old = try plan(client, entry: entry("")).replacing, let was = try store.grants().first(where: { $0.grantId == old }) {
+            (grant.apps, grant.hiddenApps, grant.captureTypes, grant.sources) = (was.apps, was.hiddenApps, was.captureTypes, was.sources)
+            let limits = [was.apps.contains("*") ? nil : "only what's captured in \(was.apps.joined(separator: ", "))",
+                          was.hiddenApps.isEmpty ? nil : "nothing captured in \(was.hiddenApps.joined(separator: ", "))",
+                          was.captureTypes.contains("*") ? nil : "only \(was.captureTypes.joined(separator: ", ")) captures",
+                          was.sources.contains("*") ? nil : "only from \(was.sources.joined(separator: ", "))"].compactMap { $0 }
+            if !limits.isEmpty { notes = ["The limits on the connection it replaces are kept: \(limits.joined(separator: "; "))."] }
+        }
         let grantId = try store.issueGrant(grant)
         let new = entry(grantId)
         func withdraw(after reason: String) throws {
@@ -533,7 +544,7 @@ extension Connector {
         }
         let made: (plan: ConnectPlan, backup: URL?)?
         do {
-            made = try confirmAndApply(client, entry: new, confirm: confirm)
+            made = try confirmAndApply(client, entry: new, notes: notes, confirm: confirm)
         } catch {
             try withdraw(after: "\(error)")
             throw error
@@ -567,11 +578,12 @@ extension Connector {
         return Connection(grantId: grantId, expiresAt: grant.expiresAt, backup: made.backup, revoked: revoked, stillActive: stillActive)
     }
 
-    private func confirmAndApply(_ client: Client, entry: ServerEntry, confirm: (ConnectPlan) throws -> Bool) throws -> (plan: ConnectPlan, backup: URL?)? {
+    private func confirmAndApply(_ client: Client, entry: ServerEntry, notes: [String], confirm: (ConnectPlan) throws -> Bool) throws -> (plan: ConnectPlan, backup: URL?)? {
         var attempt = 0
         while true {
             attempt += 1
-            let plan = try self.plan(client, entry: entry)
+            var plan = try self.plan(client, entry: entry)
+            plan.notes += notes
             guard try confirm(plan) else { return nil }
             do {
                 return (plan, try apply(plan))

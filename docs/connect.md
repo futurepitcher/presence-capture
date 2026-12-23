@@ -21,7 +21,10 @@ can ask once it's connected, see [tools.md](tools.md).
 3. It copies the settings file aside first, beside itself, as
    `<file>.presence-capture-backup-<time>`.
 4. It adds an entry named `presence-capture`. If one is already there, it's
-   replaced, and the grant it used is revoked.
+   replaced, and the grant it used is revoked. The new grant keeps the old one's
+   limits on apps and types, and the change you're shown says so. Give any of
+   `--types`, `--levels`, `--apps` or `--hide-apps` to start over: the limits are
+   then only what you name.
 
 If you say no, or the write fails, the grant it issued is revoked again. A grant
 that can't be revoked is reported, with the command that revokes it.

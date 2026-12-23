@@ -237,7 +237,9 @@ func connect(_ arguments: Arguments) throws {
     }
     let store = try openStore(arguments)
     defer { store.close() }
-    let connection = try connector.connect(client, store: store, grant: grant, entry: entry) { plan in
+    // Asked for nothing in particular, it reads what the connection it replaces did.
+    let limited = ["types", "levels", "apps", "hide-apps"].contains { arguments.options[$0] != nil }
+    let connection = try connector.connect(client, store: store, grant: grant, keepLimits: !limited, entry: entry) { plan in
         show(plan)
         return arguments.set.contains("yes") || ask("Write this? [y/N]")
     }
