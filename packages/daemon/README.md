@@ -138,7 +138,7 @@ P="/Applications/Presence Capture.app/Contents/MacOS/pcap"   # Homebrew links it
 ```
 
 `connect` gives the agent a grant of its own (standard captures of every
-type, for 30 days, unless `--types`, `--levels` or `--days` say otherwise) and
+type, for 30 days, unless `--types`, `--levels`, `--apps`, `--hide-apps` or `--days` say otherwise) and
 adds `pcap-mcp`, by its absolute path, with that grant and the store's
 absolute path (and `--master-key-file`, when one was given), to the agent's
 MCP config as `presence-capture`. It shows the change and asks before writing

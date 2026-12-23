@@ -423,6 +423,17 @@ test('recall: sessions lists the day, and each one opens by its id', () => withS
   assert.equal((await call(rpc, 'sessions', { after: 'Plan' })).error.code, -32602);
 }));
 
+test('recall: time in an app the grant hides is there, and is not said to be the app before', () => withServer({
+  seed: [...DAY, ['standard', 'the inbox, on screen', { sourceApp: 'Mail', capturedAt: ago(90) }]], grant: { hiddenApps: ['Mail'] },
+}, async ({ rpc }) => {
+  const answer = resultOf(await call(rpc, 'sessions'));
+  assert.deepEqual(windows(answer), ['Plan', 'app', undefined, 'tests']);
+  assert.ok(!JSON.stringify(answer).includes('Mail') && !JSON.stringify(answer).includes('Inbox'), 'the hidden app was named');
+  const { envelopes } = resultOf(await call(rpc, 'session', { id: answer.sessions[2].id }));
+  assert.ok(!ids(envelopes).includes('the inbox, on screen'));
+  assert.deepEqual(envelopesFrom(await call(rpc, 'search', { query: 'inbox' })), []);
+}));
+
 test('recall: sessions pages within the grant, says nothing to a client with none, and forgets with the store', async () => {
   await withServer({ seed: DAY, grant: { maxRowsPerQuery: 2 } }, async ({ rpc, admin }) => {
     assert.deepEqual(await pages(rpc, 'sessions', {}, windows), [['Plan', 'app'], ['Inbox', 'tests']]);

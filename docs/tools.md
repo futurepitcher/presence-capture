@@ -406,11 +406,18 @@ made by `pcap` or the app limits:
 |-------|---------|------------------|
 | Privacy levels | `standard` | `--levels standard,sensitive,excluded`. `sacred_mode` can't be granted |
 | Capture types | every type | `--types screen_text,activity,…` |
+| Apps | every app | `--apps com.apple.Safari,…` for only those, `--hide-apps com.apple.MobileSMS,…` for all but those |
 | Expiry | 30 days | `--days`, from 1 to 3650 |
 | Captures per read | 100 | no option |
 
 `pcap grant add` and `pcap connect` take those options
 ([connect.md](connect.md)).
+
+**An app the grant doesn't show leaves its time, and nothing else.** Its screen
+text is never served, found or indexed. Its `activity` captures are served with no
+app, no address and the content `{"excluded":true,"state":"active"}`, as an app
+you excluded from capture has, so a session before it isn't said to have gone on
+through it.
 
 **Every read is recorded.** The egress log gets one record per call, an empty
 answer included: the time, the client and grant, the tool, a hash of the query

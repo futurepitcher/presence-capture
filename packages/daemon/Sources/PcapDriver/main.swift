@@ -96,6 +96,8 @@ func handle(_ op: String, _ args: [String: Any]) throws -> [String: Any] {
         if let v = args["capture_types"] as? [String] { grant.captureTypes = v }
         if let v = args["sources"] as? [String] { grant.sources = v }
         if let v = args["domains"] as? [String] { grant.domains = v }
+        if let v = args["apps"] as? [String] { grant.apps = v }
+        if let v = args["hidden_apps"] as? [String] { grant.hiddenApps = v }
         grant.timeFrom = string(args, "time_from").flatMap(CaptureStore.date)
         grant.timeTo = string(args, "time_to").flatMap(CaptureStore.date)
         if let v = (args["max_rows_per_query"] as? NSNumber)?.intValue { grant.maxRowsPerQuery = v }

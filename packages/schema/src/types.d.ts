@@ -86,6 +86,10 @@ export interface Grant {
   privacyLevels: GrantablePrivacyLevel[];
   captureTypes: Array<CaptureType | '*'>;
   sources: string[];
+  /** `sourceApp` values this grant reads; `*` for any app, or none known. */
+  apps: string[];
+  /** `sourceApp` values it never reads. Wins over `apps`. */
+  hiddenApps: string[];
   maxRowsPerQuery: number;
   revokedAt: string | null;
 }

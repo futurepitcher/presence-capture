@@ -206,14 +206,16 @@ app ([ADR 0008](adr/0008-recall-indexes-in-memory.md)).
 ### Which agents does it work with?
 
 Any MCP client. **Connect an Agent** sets up Claude Code, Claude Desktop,
-Cursor, Codex and Gemini CLI in one step, and shows the change to their settings before it makes it.
+Cursor, Codex and Gemini CLI in one step, and shows the change to their settings
+before it makes it.
 Other clients take a config entry by hand. Detail: [connect.md](connect.md).
 
 ### What can an agent read, and can it change anything?
 
 It reads through a grant, and with no grant it gets an error, not an empty answer.
-A grant limits privacy level, capture types, sources and a time window, and it
-expires. Connect gives an agent standard captures of every type, for 30 days.
+A grant limits privacy level, capture types, sources, apps and a time window, and it
+expires. `pcap connect codex --hide-apps com.apple.MobileSMS` gives an agent
+everything but your Messages, say. Connect gives an agent standard captures of every type, for 30 days.
 `sensitive` and `excluded` captures need an explicit grant, and `sacred_mode`
 can't be granted at all.
 

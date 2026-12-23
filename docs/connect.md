@@ -38,6 +38,8 @@ P="/Applications/Presence Capture.app/Contents/MacOS/pcap"   # Homebrew puts pca
 |--------|---------|
 | `--types t,…` | Capture types to allow: `screen_frame`, `screen_text`, `audio_segment`, `audio_transcript`, `audio_alignment`, `activity` |
 | `--levels l,…` | Privacy levels: `standard` (the default), `sensitive`, `excluded`. `sacred_mode` is refused |
+| `--apps a,…` | Read only what was captured in these apps: a bundle id, or its last part (`safari` for `com.apple.Safari`). Speech from the microphone or the Mac's sound isn't in an app, so it's left out |
+| `--hide-apps a,…` | Read every app but these. The time you spent in them still shows, as time in an app that isn't named |
 | `--days n` | Days until the grant expires, 1 to 3650. The default is 30 |
 | `--dry-run` | Show the change and write nothing |
 | `--yes` | Don't ask. With no terminal to ask on, `connect` refuses unless you pass this |
@@ -139,7 +141,7 @@ grn_49ed9c6d-6f4a-4819-8e42-3489bd5b8f3a
 ```
 
 `my-agent` is the name the agent goes by in Agents Read… and `pcap egress`.
-`grant add` takes the same `--types`, `--levels` and `--days`. Put the command
+`grant add` takes the same `--types`, `--levels`, `--apps`, `--hide-apps` and `--days`. Put the command
 and arguments from the "Its server" line into the client's entry:
 
 ```json

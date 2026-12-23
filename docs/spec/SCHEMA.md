@@ -236,7 +236,7 @@ can forget.
 
 `egress_record` is append-only and hash-chained over `prev_hash`.
 
-A grant admits captures by privacy level, type, domain, source and time, never
+A grant admits captures by privacy level, type, domain, source, app and time, never
 a revoked one, and caps what one read serves (`max_rows_per_query`). Three
 reads go through it, and each is served in the ADR 0001 envelope and recorded
 in the egress log:
@@ -249,6 +249,17 @@ in the egress log:
   a number. The envelope's provenance adds `projection`, `entry_ref`,
   `output_kind` and `output_sequence` after the capture's own, and its content
   is the output's JSON as text.
+
+`apps` and `hidden_apps` (migration 012) are JSON arrays of `source_app` values,
+compared without regard to ASCII case. `apps` admits only captures whose
+`source_app` it names; `*` admits any, and those with none. `hidden_apps` admits
+none it names, whatever `apps` says; a capture with no `source_app` isn't hidden
+by it. A capture they don't admit MUST NOT be served, nor any output of it,
+except that an `activity` capture that the rest of the grant admits is served
+**withheld**: `source_app` and `source_url` are `null`, and its content is
+`{"excluded":true,"state":S}`, where S is its own `state` when that's `active`,
+`idle` or `locked`, and `active` otherwise. A read's substring is matched against
+the text as served, so it can't tell what was withheld.
 
 - **`record_hash`** is the SHA-256, in hex, of this exact UTF-8 text:
   ```
