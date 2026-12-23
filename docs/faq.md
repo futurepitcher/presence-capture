@@ -205,8 +205,8 @@ app ([ADR 0008](adr/0008-recall-indexes-in-memory.md)).
 
 ### Which agents does it work with?
 
-Any MCP client. **Connect an Agent** sets up Claude Code, Claude Desktop and
-Cursor in one step, and shows the change to their settings before it makes it.
+Any MCP client. **Connect an Agent** sets up Claude Code, Claude Desktop,
+Cursor, Codex and Gemini CLI in one step, and shows the change to their settings before it makes it.
 Other clients take a config entry by hand. Detail: [connect.md](connect.md).
 
 ### What can an agent read, and can it change anything?

@@ -11,8 +11,8 @@ an agent a question.
   from source ([building.md](building.md)).
 - macOS 26 for hearing (the microphone and what the Mac plays). On macOS 14 or
   15 the app reads the screen and notes your activity, but doesn't listen.
-- An agent that speaks MCP. Connect supports Claude Code, Claude Desktop and
-  Cursor.
+- An agent that speaks MCP. Connect supports Claude Code, Claude Desktop,
+  Cursor, Codex and Gemini CLI.
 
 ## Install
 
@@ -85,8 +85,8 @@ turns remembering and Tidy What I Say on or off.
 
 ### 5. Connect an agent
 
-Press the button for your agent: **Claude Code**, **Claude Desktop** or
-**Cursor**. The app shows the change it will make to the agent's settings, and
+Press the button for your agent: **Claude Code**, **Claude Desktop**,
+**Cursor**, **Codex** or **Gemini CLI**. The app shows the change it will make to the agent's settings, and
 asks. See [connect.md](connect.md) for what it does and how to undo it.
 
 Press **Done**. Closing the window, by Done or otherwise, means it isn't shown at

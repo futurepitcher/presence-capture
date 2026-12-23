@@ -138,6 +138,84 @@ final class ConnectTests: XCTestCase {
         }
     }
 
+    // MARK: Codex and Gemini CLI
+
+    func testGeminiCLIKeepsItsOtherSettings() throws {
+        let file = try write(#"{"theme": "GitHub", "mcpServers": {"other": {"command": "/usr/bin/other"}}}"#, to: .geminiCLI)
+        try connector().apply(try connector().plan(.geminiCLI, entry: ServerEntry(pcapMCP: server, grantId: "grn_new", store: storePath)))
+        let after = try json(file)
+        XCTAssertEqual(after["theme"] as? String, "GitHub")
+        let servers = try XCTUnwrap(after["mcpServers"] as? [String: Any])
+        XCTAssertEqual(Set(servers.keys), ["other", "presence-capture"])
+        XCTAssertNil((servers["presence-capture"] as? [String: Any])?["type"], "Gemini CLI's documented entry has no type")
+    }
+
+    func testCodexGetsATableAndEverythingElseStaysAsItWas() throws {
+        let original = """
+            # mine
+            model = "gpt" # the one I like
+            notes = \"\"\"
+            [mcp_servers.presence-capture]
+            not a table: a line of a note
+            \"\"\"
+
+            [mcp_servers.other]
+            command = "/usr/bin/other"
+            args = ["--x"]
+
+            """
+        let file = try write(original, to: .codex)
+        let plan = try connector().plan(.codex, entry: ServerEntry(pcapMCP: server, grantId: "grn_new", store: storePath))
+        XCTAssertNil(plan.replacing)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original, "planning wrote the config")
+        XCTAssertNotNil(try connector().apply(plan))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original + """
+
+            [mcp_servers.presence-capture]
+            command = "\(server)"
+            args = ["--grant", "grn_new", "--store", "\(storePath)"]
+
+            """)
+    }
+
+    func testCodexsEntryIsReplacedWhereverItIsAndItsGrantRevoked() throws {
+        let store = try store()
+        let first = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { _ in true })
+        let file = connector().file(for: .codex)
+        // More follows it, and Codex has written its arguments a line each.
+        let text = try String(contentsOf: file, encoding: .utf8)
+            .replacingOccurrences(of: "args = [", with: "args = [\n  ").replacingOccurrences(of: "\", \"", with: "\",\n  \"").replacingOccurrences(of: "\"]", with: "\",\n]")
+        try Data((text + "enabled = true\n\n# at work\n[profiles.work]\nmodel = \"gpt\"\n").utf8).write(to: file)
+        let second = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { _ in true })
+        XCTAssertEqual(second.revoked, first.grantId, "the grant it replaced can still read")
+        let after = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertEqual(after.components(separatedBy: "[mcp_servers.presence-capture]").count, 2, after)
+        XCTAssertFalse(after.contains(first.grantId), after)
+        XCTAssertTrue(after.hasPrefix("# at work\n[profiles.work]\nmodel = \"gpt\"\n\n[mcp_servers.presence-capture]\n"), after)
+    }
+
+    func testACodexConfigThisCantBeSureOfIsLeftAlone() throws {
+        for text in [
+            "mcp_servers = { other = { command = \"x\" } }\n",
+            "mcp_servers.presence-capture.command = \"x\"\n",
+            "[mcp_servers]\npresence-capture = { command = \"x\" }\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\n\n[mcp_servers.presence-capture.env]\nPRESENCE_CAPTURE_HOME = \"/other\"\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\nargs = ['--grant', 'grn_old']\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\n[mcp_servers.\"presence-capture\"]\ncommand = \"y\"\n",
+            "note = \"\"\"\nnever closed\n",
+            "model = \"gpt\"\r\n",
+        ] {
+            let file = try write(text, to: .codex)
+            XCTAssertThrowsError(try connector().plan(.codex, entry: entry("grn_new")), text) { error in
+                guard case ConnectError.unreadable = error else { return XCTFail("\(error)") }
+            }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), text)
+        }
+        XCTAssertThrowsError(try connector(environment: ["CODEX_HOME": "/elsewhere"]).plan(.codex, entry: entry("grn_new"))) { error in
+            guard case ConnectError.unsupported = error else { return XCTFail("\(error)") }
+        }
+    }
+
     // MARK: Claude Code, through `claude mcp`
 
     func testClaudeCodeIsAddedAtUserScopeThroughItsOwnCommand() throws {

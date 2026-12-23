@@ -23,8 +23,8 @@ macOS 26.
 - **From source**, or on an Intel Mac: [docs/building.md](docs/building.md).
 
 Then follow the [quickstart](docs/quickstart.md): the set-up window asks for
-each permission as you get to it, and connects Claude Code, Claude Desktop or
-Cursor in one step ([connecting an agent](docs/connect.md)).
+each permission as you get to it, and connects Claude Code, Claude Desktop,
+Cursor, Codex or Gemini CLI in one step ([connecting an agent](docs/connect.md)).
 
 ## What it does
 

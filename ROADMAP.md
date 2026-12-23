@@ -127,8 +127,8 @@ surface sits behind the same grants, envelope and egress log as MCP.
 - A docs site.
 
 - ✅ `pcap`, the command line: grants, what agents were given (`pcap egress`),
-  forget, `pcap check`, and `pcap connect` for Claude Code, Claude Desktop and
-  Cursor.
+  forget, `pcap check`, and `pcap connect` for Claude Code, Claude Desktop,
+  Cursor, Codex and Gemini CLI.
 - ✅ The menu's set-up window, Connect an Agent…, Agents Read…, Keep Captures
   For and Check for Updates.
 - ✅ Dictation (experimental in 0.1): hold a key, speak, and it's typed,

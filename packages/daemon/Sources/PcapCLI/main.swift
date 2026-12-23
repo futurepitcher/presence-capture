@@ -13,7 +13,7 @@ umask(0o077)
 let usage = """
     pcap: Presence Capture from the command line
 
-      pcap connect <claude-code|claude-desktop|cursor> [--types …] [--levels …] [--days 30] [--yes] [--dry-run]
+      pcap connect <claude-code|claude-desktop|cursor|codex|gemini-cli> [--types …] [--levels …] [--days 30] [--yes] [--dry-run]
           give an agent its own grant and add pcap-mcp to its MCP config: the change is shown,
           and asked about, before it's made, and the config is copied aside first
       pcap grant add <client> [--types t,…] [--levels l,…] [--days 30]

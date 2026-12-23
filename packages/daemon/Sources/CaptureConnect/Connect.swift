@@ -6,12 +6,16 @@ public enum Client: String, CaseIterable, Sendable {
     case claudeCode = "claude-code"
     case claudeDesktop = "claude-desktop"
     case cursor
+    case codex
+    case geminiCLI = "gemini-cli"
 
     public var name: String {
         switch self {
         case .claudeCode: return "Claude Code"
         case .claudeDesktop: return "Claude Desktop"
         case .cursor: return "Cursor"
+        case .codex: return "Codex"
+        case .geminiCLI: return "Gemini CLI"
         }
     }
 
@@ -21,6 +25,8 @@ public enum Client: String, CaseIterable, Sendable {
         case .claudeCode: return "New Claude Code sessions have it."
         case .claudeDesktop: return "Quit Claude Desktop completely and open it again to load it."
         case .cursor: return "Cursor loads it from Settings → MCP (reload the window if it doesn't appear)."
+        case .codex: return "New Codex sessions have it: the command line, the app and the editor extension share its config."
+        case .geminiCLI: return "Gemini CLI has it the next time it starts."
         }
     }
 }
@@ -43,10 +49,10 @@ public struct ServerEntry: Equatable, Sendable {
 
     var grantId: String { Connector.option("--grant", args) ?? "" }
 
-    /// As the client's config holds it. Claude Desktop's documented form has no `type`.
+    /// As the client's config holds it. Claude Desktop's and Gemini CLI's documented forms have no `type`.
     func json(for client: Client) -> [String: Any] {
         var entry: [String: Any] = ["command": command, "args": args]
-        if client != .claudeDesktop { entry["type"] = "stdio" }
+        if client != .claudeDesktop, client != .geminiCLI { entry["type"] = "stdio" }
         return entry
     }
 }
@@ -147,6 +153,10 @@ public struct Connector: Sendable {
 
     /// What has to hold before anything is issued or written for `client`.
     public func check(_ client: Client) throws {
+        // The same for Codex, below: a place of its own for its settings.
+        if client == .codex, environment["CODEX_HOME"] != nil {
+            throw ConnectError.unsupported("CODEX_HOME is set, so Codex keeps its settings where this can't be sure of finding them. Unset it, or add the entry by hand (docs/connect.md)")
+        }
         guard client == .claudeCode else { return }
         // It moves Claude Code's settings to a place of its own, which this can't be sure of finding.
         if environment["CLAUDE_CONFIG_DIR"] != nil {
@@ -160,6 +170,8 @@ public struct Connector: Sendable {
         case .claudeCode: return home.appendingPathComponent(".claude.json")
         case .claudeDesktop: return home.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")
         case .cursor: return home.appendingPathComponent(".cursor/mcp.json")
+        case .codex: return home.appendingPathComponent(".codex/config.toml")
+        case .geminiCLI: return home.appendingPathComponent(".gemini/settings.json")
         }
     }
 
@@ -168,6 +180,7 @@ public struct Connector: Sendable {
         try check(client)
         let file = file(for: client)
         let bytes = try read(file)
+        if client == .codex { return try planCodex(entry, file: file, bytes: bytes) }
         let root = try Self.root(bytes, file)
         var servers = root["mcpServers"] as? [String: Any] ?? [:]
         let old = servers[serverName] as? [String: Any]
@@ -198,6 +211,21 @@ public struct Connector: Sendable {
         let after = PrettyJSON.text(changed)
         return ConnectPlan(client: client, grantId: entry.grantId, file: file, diff: LineDiff.render(bytes.map { String(decoding: $0, as: UTF8.self) } ?? "", after),
                            replacing: replacing, replacedArgs: replacedArgs, replacedEnv: replacedEnv, notes: [], before: bytes, write: .file(after))
+    }
+
+    /// Codex's config is TOML, changed as text (CodexConfig).
+    private func planCodex(_ entry: ServerEntry, file: URL, bytes: Data?) throws -> ConnectPlan {
+        guard let text = String(data: bytes ?? Data(), encoding: .utf8) else {
+            throw ConnectError.unreadable(path: file.path, why: "it isn't text")
+        }
+        let config: CodexConfig
+        do { config = try CodexConfig(text) } catch let unclear as CodexConfig.Unclear {
+            throw ConnectError.unreadable(path: file.path, why: unclear.why)
+        }
+        let after = config.text(with: entry)
+        let old = config.entry?.args ?? []
+        return ConnectPlan(client: .codex, grantId: entry.grantId, file: file, diff: LineDiff.render(text, after),
+                           replacing: Self.option("--grant", old), replacedArgs: old, replacedEnv: [:], notes: [], before: bytes, write: .file(after))
     }
 
     /// A config's bytes; nil only when there's no file. A file that's there but can't be read, or
@@ -577,7 +605,7 @@ enum PrettyJSON {
         return scalar(value)
     }
 
-    private static func scalar(_ value: Any) -> String {
+    static func scalar(_ value: Any) -> String {
         String(decoding: (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data("null".utf8),
                as: UTF8.self)
     }

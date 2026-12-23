@@ -128,7 +128,7 @@ content.
 
 ```sh
 P="/Applications/Presence Capture.app/Contents/MacOS/pcap"   # Homebrew links it as pcap
-"$P" connect claude-code        # or claude-desktop, cursor: a grant, and pcap-mcp in its config
+"$P" connect claude-code        # or claude-desktop, cursor, codex, gemini-cli: a grant, and pcap-mcp in its config
 "$P" grant add my-agent --types screen_text,activity --days 7
 "$P" grant list [--all]
 "$P" grant revoke <grant_id>
@@ -158,8 +158,11 @@ refuses: add the entry by hand.
 | Claude Code | `~/.claude.json`, user scope | `claude mcp remove` and `claude mcp add-json`, Claude Code's own commands; the file is only read |
 | Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | the file, with every other key kept; quit and reopen Claude Desktop |
 | Cursor | `~/.cursor/mcp.json` | the file, with every other key kept |
+| Codex | `~/.codex/config.toml` | the file's text: our table is put at its end, everything else is kept as it was; refused if `CODEX_HOME` is set or the servers aren't a table each |
+| Gemini CLI | `~/.gemini/settings.json` | the file, with every other key kept |
 
-By hand, the entry is the same for each (Claude Desktop's has no `type`).
+By hand, the entry is the same for each (Claude Desktop's and Gemini CLI's have
+no `type`; Codex's is [a TOML table](../../docs/connect.md#codex)).
 With no `--store`, `pcap-mcp` opens the app's store:
 
 ```json
@@ -180,7 +183,7 @@ not at once.
 |------|--------------|
 | Pause / Resume | Nothing is captured, heard or noted while paused |
 | Forget the Last 15 Minutes… / Forget the Last Hour… | A revocation of that stretch, erased from disk with a receipt ([ADR 0002](../../docs/adr/0002-erasable-revocation.md)). Asked first, because it can't be undone |
-| Connect an Agent → Claude Code… / Claude Desktop… / Cursor… | What `pcap connect` does: a grant of its own for 30 days, and `pcap-mcp` in the agent's MCP config. The change is shown, with its diff, and asked about; the config is copied aside first |
+| Connect an Agent → Claude Code… / Claude Desktop… / Cursor… / Codex… / Gemini CLI… | What `pcap connect` does: a grant of its own for 30 days, and `pcap-mcp` in the agent's MCP config. The change is shown, with its diff, and asked about; the config is copied aside first |
 | Agents Read… | Every agent's grant, with Withdraw…, and what each was given, day by day, by tool and kind: counts from the egress log, never content |
 | Hear the Microphone / Hear System Audio | Each input device on or off |
 | Keep Captures For → 1 Day … 1 Year | Retention (ADR 0003). A shorter period erases what's older at once, so it's asked first, and it's kept only once that's revoked: if the store can't, the period stays as it was |
