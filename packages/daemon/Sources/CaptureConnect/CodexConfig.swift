@@ -41,6 +41,7 @@ struct CodexConfig {
                 }
             } else if string == nil {
                 let key = line.prefix { $0 != "=" }.filter { !$0.isWhitespace && $0 != "\"" && $0 != "'" }
+                let table = Self.table
                 let inTable = !atRoot && !inOurs && rest.last(where: { Self.header($0) != nil }).flatMap(Self.header) == "[\(table)]"
                 if line.contains("="), (atRoot && (key == table || key.hasPrefix(table + "."))) || (inTable && (key == serverName || key.hasPrefix(serverName + "."))) {
                     throw Unclear(why: "its servers aren't each in a table of their own")
