@@ -214,8 +214,9 @@ Other clients take a config entry by hand. Detail: [connect.md](connect.md).
 
 It reads through a grant, and with no grant it gets an error, not an empty answer.
 A grant limits privacy level, capture types, sources, apps and a time window, and it
-expires. `pcap connect codex --hide-apps com.apple.MobileSMS` gives an agent
-everything but your Messages, say. Connect gives an agent standard captures of every type, for 30 days.
+expires. **Hide Apps…**, in the window that connects an agent, gives it
+everything but your Messages, say; so does
+`pcap connect codex --hide-apps com.apple.MobileSMS`. Connect gives an agent standard captures of every type, for 30 days.
 `sensitive` and `excluded` captures need an explicit grant, and `sacred_mode`
 can't be granted at all.
 

@@ -692,6 +692,7 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       read: (request) => read(grantId, request),
       readCaptures: (request) => readCaptures(grantId, request),
       readOutputs: (request) => readOutputs(grantId, request),
+      newest: (request) => newest(grantId, request),
     };
   }
 
@@ -748,12 +749,17 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     });
   }
 
-  /** What the grant admits, in sequence order, with its text, up to its cap. */
-  function read(grantId, { tool, query = '', contains = null, limit = null, afterSequence = null }) {
+  /**
+   * What the grant admits, in sequence order, with its text, up to its cap: all of it, or what was
+   * captured at or after `capturedFrom` and before `capturedBefore` (times as the store writes them).
+   */
+  function read(grantId, { tool, query = '', contains = null, limit = null, afterSequence = null, capturedFrom = null, capturedBefore = null }) {
     checkLimit(limit);
     return twoPhase(grantId, (grant) => {
       const { clauses, params, visible } = admits(grant, { withhold: true });
       if (afterSequence != null) { clauses.push('e.sequence > ?'); params.push(afterSequence); }
+      if (capturedFrom != null) { clauses.push('+e.captured_at >= ?'); params.push(capturedFrom); }
+      if (capturedBefore != null) { clauses.push('+e.captured_at < ?'); params.push(capturedBefore); }
       // Content is sealed, so `contains` is matched after unsealing, and only
       // rows the grant already admits are ever unsealed. Case-insensitive, as
       // the LIKE it replaces was for ASCII.
@@ -769,6 +775,20 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       }
       return rows;
     }, { tool, query, contains });
+  }
+
+  /**
+   * When the newest capture the grant admits was made (of one type, or before a time, if given), one
+   * dated in the future aside; null when there's none. A time and nothing served, for a reader to work
+   * out how far back to look: nothing is recorded.
+   */
+  function newest(grantId, { captureType = null, capturedBefore = null } = {}) {
+    const { clauses, params } = admits(authorizedGrant(grantId), { withhold: true });
+    if (captureType != null) { clauses.push('e.capture_type = ?'); params.push(captureType); }
+    if (capturedBefore != null) { clauses.push('e.captured_at < ?'); params.push(capturedBefore); }
+    return db.prepare(`
+      SELECT e.captured_at FROM capture_event e WHERE ${clauses.join(' AND ')} AND e.captured_at <= ? ORDER BY e.captured_at DESC LIMIT 1
+    `).get(...params, now())?.captured_at ?? null;
   }
 
   /**
@@ -850,7 +870,9 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     const clauses = ['e.capture_id NOT IN (SELECT capture_id FROM revoked_capture)'];
     const params = [];
 
-    clauses.push(`e.privacy_level IN (${levels.map(() => '?').join(',')})`);
+    // The + (here and in read) keeps SQLite off the index on this column: a long read comes a page
+    // at a time in sequence order, and finding the rows another way would sort them all for each page.
+    clauses.push(`+e.privacy_level IN (${levels.map(() => '?').join(',')})`);
     params.push(...levels);
 
     if (!types.includes('*')) {
@@ -865,8 +887,8 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       clauses.push(`e.source IN (${sources.map(() => '?').join(',')})`);
       params.push(...sources);
     }
-    if (grant.time_from) { clauses.push('e.captured_at >= ?'); params.push(grant.time_from); }
-    if (grant.time_to)   { clauses.push('e.captured_at <= ?'); params.push(grant.time_to); }
+    if (grant.time_from) { clauses.push('+e.captured_at >= ?'); params.push(grant.time_from); }
+    if (grant.time_to)   { clauses.push('+e.captured_at <= ?'); params.push(grant.time_to); }
 
     const apps = JSON.parse(grant.apps);
     const hidden = JSON.parse(grant.hidden_apps);

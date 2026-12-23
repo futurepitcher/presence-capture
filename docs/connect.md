@@ -22,14 +22,36 @@ can ask once it's connected, see [tools.md](tools.md).
    `<file>.presence-capture-backup-<time>`.
 4. It adds an entry named `presence-capture`. If one is already there, it's
    replaced, and the grant it used is revoked. The new grant keeps the old one's
-   limits on apps and types, and the change you're shown says so. Give any of
-   `--types`, `--levels`, `--apps` or `--hide-apps` to start over: the limits are
-   then only what you name, and you're shown the ones that go.
+   limits on apps and types, and the change you're shown says so. On the command
+   line, give any of `--types`, `--levels`, `--apps` or `--hide-apps` to start
+   over: the limits are then only what you name, and you're shown the ones that go.
 
 If you say no, or the write fails, the grant it issued is revoked again. A grant
 that can't be revoked is reported, with the command that revokes it.
 
-The menu always uses the defaults above. The command line can change them:
+### Hiding apps from an agent
+
+An agent reads every app you capture unless you hide some from it. To hide some,
+press **Hide Apps…** in the window that shows the change. Tick the apps this
+agent shouldn't see: the list has the ones whose windows were captured, the most
+captured first, and **Another App…** picks any other on your Mac. **Done** shows the
+change again, now saying what's hidden, and nothing is written until you press
+**Connect**. The grant issued before you chose is revoked unused, so Agents Read…
+lists it among the withdrawn ones.
+
+To change it later, connect the same agent again. It starts from the apps
+already hidden, even if you removed the agent's entry meanwhile, and only one you
+untick is shown to it again. The agent gets a
+new grant, and the old one is revoked. **Agents Read…** lists the apps hidden
+from each agent.
+
+Hiding goes by an app's bundle ID. A sensor plugin that names an app without one is
+listed apart, by the name it gave, and is hidden only if you tick that too. Speech
+from the microphone or the Mac's sound isn't tied to an app, so it isn't hidden.
+
+The other limits are set on the command line. The menu keeps the limits an agent
+already has on apps, types and sources, and says so. For a first connection it
+uses the defaults above. The command line can change them:
 
 ```sh
 P="/Applications/Presence Capture.app/Contents/MacOS/pcap"   # Homebrew puts pcap on your PATH

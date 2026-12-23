@@ -44,7 +44,7 @@ const SESSION = 'A session is a stretch of active time in one app and window, co
 const TOOLS = [
   {
     name: 'search',
-    description: `Search over captures readable under the calling client's grant by their words, best match first. It matches words, not meaning, so give it the words that would have been on the screen or said, not only the ones in the question: synonyms, related terms, likely names, other forms of a word. ${UNTRUSTED}`,
+    description: `Search over captures readable under the calling client's grant by their words, best match first. It matches words, not meaning, so give it the words that would have been on the screen or said, not only the ones in the question: synonyms, related terms, likely names, other forms of a word. It looks back 30 days from the newest capture: for anything older, set from. ${UNTRUSTED}`,
     inputSchema: {
       type: 'object',
       properties: { query: { type: 'string', description: 'Words to look for; any of them matches, and rarer ones count for more. For "car trouble": car engine garage mechanic repair breakdown.' }, from: TIME, to: TIME, app: APP, limit: LIMIT, max_chars: MAX_CHARS },
@@ -53,7 +53,7 @@ const TOOLS = [
   },
   {
     name: 'recent',
-    description: `The most recent captures readable under the calling client's grant, newest first. ${UNTRUSTED}`,
+    description: `The most recent captures readable under the calling client's grant, newest first, up to 30 days back. ${UNTRUSTED}`,
     inputSchema: { type: 'object', properties: { app: APP, limit: LIMIT, max_chars: MAX_CHARS } },
   },
   {
@@ -159,10 +159,11 @@ export function createMcpServer({ store, grantId }) {
     if (method === 'tools/call') {
       const toolName = params?.name;
       try {
-        const { answer, next } = recall.call(toolName, params?.arguments);
+        const { answer, next, lookedBackTo } = recall.call(toolName, params?.arguments);
         const content = [{ type: 'text', text: JSON.stringify(answer) }];
         // The answer is the first block, always; this is the server's own word, not captured content.
         if (next) content.push({ type: 'text', text: `There is more. For the next page, call ${toolName} again with the same arguments and after set to ${next}` });
+        if (lookedBackTo) content.push({ type: 'text', text: `This looked back to ${lookedBackTo}. To look further back, call search with from set to an earlier time.` });
         return jsonRpcResult(id, { content, isError: false });
       } catch (err) {
         if (err instanceof ChangedError) {

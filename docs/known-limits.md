@@ -91,9 +91,12 @@ Dictation is experimental in 0.1.
   in the log names a grant, and a denial has none to name. Agents Read… and
   `pcap egress` show what was served, not what was refused.
 - **The log counts what `pcap-mcp` loaded, too.** Its search index is built in
-  memory from the rows its grant admits, recorded as tool `index`, so the log
-  lists more rows than an agent was shown. What it was shown is in the records
+  memory from the rows its grant admits, as far back as it's asked about,
+  recorded as tool `index`, so the log lists more rows than an agent was shown. What it was shown is in the records
   for the tools it called.
+- **A search with no start looks back 30 days.** It says so when it finds little,
+  and the agent can ask for longer with `from`. Going back a year reads the year,
+  which takes seconds, and memory for as long as that agent runs.
 - **An agent that can run commands can run `pcap`.** `pcap` trusts whoever
   runs it as you, and an agent with a shell tool runs as you: it could issue
   itself a wider grant, or Forget (ADR 0001 §6.1, the threat model's "another

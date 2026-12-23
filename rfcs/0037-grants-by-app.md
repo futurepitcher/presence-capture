@@ -75,7 +75,13 @@ Migration 012 adds the columns with defaults, so a grant issued before it reads
 what it did. An implementation without it can't open a store with it as a
 conformant one, as with any migration. No envelope field changes.
 
+## In the app
+
+The Connect window offers the choice too: **Hide Apps…** lists the apps with
+captures. It starts from every app, or from what the connection it replaces hid.
+It hides apps only. Limiting an agent to named apps (`apps`) is left to `pcap`,
+and the window keeps such a limit and says so.
+
 ## Open question
 
-Should the app's own Connect window offer the choice, and what should it start
-from? This leaves the default at every app, and the choice to `pcap`.
+Should an agent start from every app, as now, or should the window ask first?

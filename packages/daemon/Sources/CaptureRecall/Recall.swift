@@ -21,6 +21,10 @@ public final class Recall {
     private let memory = MemoryIndex()
     private var afterSequence = 0
     private var afterRevocation = 0
+    /// Memory holds what was captured from this time on; nil before anything is read.
+    private var loadedFrom: String?
+    /// How far back it was being taken when a read failed, if one did: until it's there, there's a gap.
+    private var unfinished: String?
     /// The screens lately seen in each app: a window whose clock ticks, or whose text grows, is captured
     /// again and again, and each capture is the screen of the first it's nearly the same as.
     private var screens = SeenScreens()
@@ -39,32 +43,34 @@ public final class Recall {
             -- What the tools answer from. Activity with no app named (excluded, or in an app the grant
             -- hides) that says the same as the activity before it is left out: it would show each change
             -- of window there. Worked out when asked, so it holds after a Forget.
-            CREATE VIEW shown AS SELECT * FROM doc WHERE NOT (
+            CREATE VIEW shown AS SELECT rowid AS row, * FROM doc WHERE NOT (
               capture_type = 'activity' AND source_app IS NULL AND content IS (
                 SELECT b.content FROM doc b WHERE b.capture_type = 'activity' AND (b.captured_at, b.sequence) < (doc.captured_at, doc.sequence)
                 ORDER BY b.captured_at DESC, b.sequence DESC LIMIT 1));
-            CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
+            -- A capture's words are in the row its doc is in.
+            CREATE VIRTUAL TABLE words USING fts5(content);
             """)
     }
 
-    /// A tool's answer, and where to go on from (as `after`) when there's more.
+    /// A tool's answer; where to go on from (as `after`) when there's more; and how far back it looked,
+    /// when nobody said and it found less than was asked for.
     public struct Answer {
         public var json: CanonicalJSON
         public var next: String?
+        public var lookedBackTo: String?
 
-        init(_ json: CanonicalJSON, next: String? = nil) { (self.json, self.next) = (json, next) }
+        init(_ json: CanonicalJSON, next: String? = nil, lookedBackTo: String? = nil) { (self.json, self.next, self.lookedBackTo) = (json, next, lookedBackTo) }
     }
 
-    /// Runs a tool, after bringing memory up to date with the store.
+    /// Runs a tool, which brings memory up to date with the store as far back as it needs.
     public func call(_ name: String, _ args: [String: Any]) throws -> Answer {
         guard ["search", "recent", "timeline", "transcript", "now", "session", "sessions"].contains(name) else { throw ToolError.unknown(name) }
         let max = try whole(args, "max_chars")
-        try refresh()
         let answer = try run(name, args)
         guard let max else { return answer }
         let words = name == "search" ? Self.words(args["query"] as? String ?? "") : []
         switch answer.json {
-        case .array(let envelopes): return Answer(.array(Fit.fit(envelopes, to: max, around: words)), next: answer.next)
+        case .array(let envelopes): return Answer(.array(Fit.fit(envelopes, to: max, around: words)), next: answer.next, lookedBackTo: answer.lookedBackTo)
         case .object(let fields):
             let fitted = fields.map { field -> (String, CanonicalJSON) in
                 guard field.0 == "envelopes", case .array(let envelopes) = field.1 else { return field }
@@ -77,8 +83,8 @@ public final class Recall {
 
     private func run(_ name: String, _ args: [String: Any]) throws -> Answer {
         switch name {
-        case "search": return Answer(.array(try search(args)))
-        case "recent": return Answer(.array(try recent(args)))
+        case "search": return try search(args)
+        case "recent": return try recent(args)
         case "timeline": return try timeline(args)
         case "transcript": return try transcript(args)
         case "now": return Answer(try now())
@@ -89,46 +95,141 @@ public final class Recall {
 
     // MARK: Keeping memory current
 
-    private func refresh() throws {
-        let latest = try store.latestSequence()
-        while afterSequence < latest {
-            let page = try store.read(grantId: grantId, ReadRequest(tool: "index", query: "index", afterSequence: afterSequence))
-            if page.isEmpty { break }
-            // Where each came from (the envelope doesn't say): dictation is the microphone too, though
-            // its source_app is the app it was typed into.
-            let sources = try store.sources(of: page.map { Self.parts($0).provenance["capture_id"] as? String ?? "" })
-            for envelope in page {
-                let (provenance, content) = Self.parts(envelope)
-                let id = provenance["capture_id"] as? String ?? ""
-                let sequence = (provenance["sequence"] as? NSNumber)?.intValue ?? 0
-                let (at, type) = (provenance["captured_at"] as? String ?? "", provenance["capture_type"] as? String ?? "")
-                let app = provenance["source_app"] as? String
-                var screen = id
-                if type == "screen_text", let content, !content.isEmpty { screen = screens.screen(of: id, app: app, url: provenance["source_url"] as? String, at: at, text: content) }
-                memory.run("""
-                    INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (capture_id) DO NOTHING
-                    """, id, sequence, at, type, sources[id], app, content, screen)
-                if let content { memory.run("INSERT INTO words (capture_id, content) VALUES (?, ?)", id, content) }
-                afterSequence = max(afterSequence, sequence)
+    /// The next page of captures to remember. Empty only when none are left, not when all of a page was
+    /// revoked as it was read.
+    private func page(after sequence: Int, from: String, before: String? = nil) throws -> [CanonicalJSON] {
+        while true {
+            let revoked = try store.latestRevocation()
+            let page = try store.read(grantId: grantId, ReadRequest(tool: "index", query: "index", afterSequence: sequence, capturedFrom: from, capturedBefore: before))
+            if !page.isEmpty { return page }
+            if try store.latestRevocation() == revoked { return page }
+        }
+    }
+
+    /// Takes a page of what the grant admits into memory. In one transaction: FTS5 writes a segment for each.
+    private func remember(_ page: [CanonicalJSON], screens: inout SeenScreens) throws {
+        // Where each came from (the envelope doesn't say): dictation is the microphone too, though
+        // its source_app is the app it was typed into.
+        let sources = try store.sources(of: page.map(Self.id))
+        memory.exec("BEGIN")
+        for envelope in page {
+            let (provenance, content) = Self.parts(envelope)
+            let id = provenance["capture_id"] as? String ?? ""
+            let (at, type) = (provenance["captured_at"] as? String ?? "", provenance["capture_type"] as? String ?? "")
+            let app = provenance["source_app"] as? String
+            var screen = id
+            if type == "screen_text", let content, !content.isEmpty { screen = screens.screen(of: id, app: app, url: provenance["source_url"] as? String, at: at, text: content) }
+            memory.run("""
+                INSERT INTO doc (capture_id, sequence, captured_at, capture_type, source, source_app, content, screen) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (capture_id) DO NOTHING
+                """, id, Self.sequence(envelope), at, type, sources[id], app, content, screen)
+            if let content { memory.run("INSERT INTO words (rowid, content) SELECT rowid, content FROM doc WHERE capture_id = ?", id) }
+        }
+        memory.exec("COMMIT")
+    }
+
+    /// Brings memory up to date: what was captured from `start` on (and from as far back as was asked for
+    /// before), as the grant admits it, and revocations since the last look. Only as much as a question
+    /// needs is read: a year unsealed for each agent that starts takes a while, and the egress log names
+    /// every capture read.
+    private func refresh(from wanted: String? = nil) throws {
+        let start = [wanted, unfinished].compactMap { $0 }.min()
+        if loadedFrom == nil, let start {
+            // What was revoked by now is never read, however long the list: only what's revoked from here
+            // on can be in memory.
+            afterRevocation = try store.latestRevocation()
+            loadedFrom = start
+        }
+        if let start, let reached = loadedFrom, start < reached {
+            // Further back, up to what memory has: anything newer in sequence is read below.
+            var older = SeenScreens()
+            unfinished = start
+            var after = 0
+            while after < afterSequence {
+                let found = try page(after: after, from: start, before: reached).filter { Self.sequence($0) <= afterSequence }
+                guard let last = found.last else { break }
+                try remember(found, screens: &older)
+                after = Self.sequence(last)
+            }
+            loadedFrom = start
+            unfinished = nil
+        }
+        // With nothing asked for yet, there's nothing to bring up to date.
+        if let from = loadedFrom {
+            let latest = try store.latestSequence()
+            while afterSequence < latest {
+                let found = try page(after: afterSequence, from: from)
+                try remember(found, screens: &screens)
+                // None left: what's between is older than memory goes, or not the grant's to read.
+                afterSequence = found.last.map(Self.sequence) ?? latest
             }
         }
         // Every revocation since the last look, one that revoked nothing new included: the cursor moves
         // past all of them, so none is taken for a change still to come.
         let (through, revoked) = try store.revoked(after: afterRevocation)
-        for id in revoked {
+        // Some may be of captures memory never had.
+        let held = revoked.filter { !memory.ids("SELECT capture_id FROM doc WHERE capture_id = ?", $0).isEmpty }
+        for id in held {
             // Where it was, never what: a reader paging through a day goes on from a capture forgotten since.
             memory.run("INSERT OR IGNORE INTO gone SELECT capture_id, captured_at, sequence FROM doc WHERE capture_id = ?", id)
+            // By its row: by anything else, FTS5 reads the whole index for each.
+            memory.run("DELETE FROM words WHERE rowid = (SELECT rowid FROM doc WHERE capture_id = ?)", id)
             memory.run("DELETE FROM doc WHERE capture_id = ?", id)
-            memory.run("DELETE FROM words WHERE capture_id = ?", id)
         }
-        if !revoked.isEmpty {
+        if !held.isEmpty {
             // Nothing of them stays in memory: FTS5 only marks a deleted row's words as gone until its
             // index is merged, and a screen's words are remembered besides.
             memory.run("INSERT INTO words (words) VALUES ('optimize')")
-            screens.forget(Set(revoked))
+            screens.forget(Set(held))
         }
         afterRevocation = through
+    }
+
+    private static let day: TimeInterval = 24 * 3600
+    /// How far back `search` and `recent` look when no time is given.
+    private static let window = 30 * day
+
+    /// A time so much before another, as the store writes times.
+    private static func time(_ time: String, back: TimeInterval) -> String {
+        // No earlier than the year 1: a year before it isn't one ISO 8601 writes in four digits.
+        guard let date = CaptureStore.date(time), date.timeIntervalSince1970 - back > -62_135_596_800 else { return always }
+        return CaptureStore.iso(date.addingTimeInterval(-back))
+    }
+
+    /// The longest detour a session takes in (Sessions.swift).
+    private static let interruption: TimeInterval = 30
+
+    /// Where `search` and `recent` start when no time is given: 30 days before the newest capture the
+    /// grant admits, or before `until` if that's sooner.
+    private func lookBack(until: String = Recall.never) throws -> String {
+        Self.time(min(until, try store.newest(grantId: grantId) ?? CaptureStore.iso(Date())), back: Self.window)
+    }
+
+    /// Memory from `start` on, and a day before it, which says what was already on the screen, and under
+    /// way, by then.
+    private func reach(_ start: String) throws { try refresh(from: Self.time(start, back: Self.day)) }
+
+    /// As `reach`, and the whole of the session under way at `start`, however long before it began.
+    private func reachSession(_ start: String) throws {
+        try reach(start)
+        // What was under way is what the last activity before says, however long before.
+        if memory.ids("SELECT capture_id FROM doc WHERE capture_type = 'activity' AND captured_at < ? LIMIT 1", start).isEmpty,
+           let last = try earlierActivity() { try reach(last) }
+        var step = Self.day
+        while let first = memory.ids("SELECT captured_at FROM doc WHERE capture_type = 'activity' ORDER BY captured_at LIMIT 1").first,
+              let under = sessions().first(where: { session in session.endedAt.map { $0 > start } ?? true }) {
+            // Something else came first, for longer than an interruption a session takes in (cases/sessions.json).
+            let (began, opened) = (CaptureStore.date(under.startedAt) ?? Date(), CaptureStore.date(first) ?? Date())
+            if began.timeIntervalSince(opened) >= Self.interruption { return }
+            guard let last = try earlierActivity() else { return }
+            try reach(min(Self.time(first, back: step), last))
+            step *= 2
+        }
+    }
+
+    /// When the last activity before what memory holds was.
+    private func earlierActivity() throws -> String? {
+        try store.newest(grantId: grantId, captureType: "activity", capturedBefore: loadedFrom)
     }
 
     private static func parts(_ envelope: CanonicalJSON) -> (provenance: [String: Any], content: String?) {
@@ -153,39 +254,47 @@ public final class Recall {
 
     private static func id(_ envelope: CanonicalJSON) -> String { parts(envelope).provenance["capture_id"] as? String ?? "" }
 
+    private static func sequence(_ envelope: CanonicalJSON) -> Int { (parts(envelope).provenance["sequence"] as? NSNumber)?.intValue ?? 0 }
+
     // MARK: Tools
 
     /// Keyword search, ranked by BM25: any word of the query, as many results as asked for. Of one
     /// screen captured many times, the best match alone.
-    private func search(_ args: [String: Any]) throws -> [CanonicalJSON] {
+    private func search(_ args: [String: Any]) throws -> Answer {
         guard let query = args["query"] as? String else { throw ToolError.invalid("query must be text") }
-        let (from, to, max) = (try time(args, "from") ?? "0000-01-01T00:00:00.000Z", try time(args, "to") ?? "9999-12-31T23:59:59.999Z", try limit(args, 10))
+        let (since, to, max) = (try time(args, "from"), try time(args, "to") ?? Self.never, try limit(args, 10))
         let app = try app(args)
         let words = Self.words(query)
-        guard !words.isEmpty else { return try serve("search", query, []) }
+        guard !words.isEmpty else { return Answer(.array(try serve("search", query, []))) }
+        let from = try since ?? lookBack(until: to)
+        try reach(from)
         let ids = memory.ids("""
             WITH hit AS MATERIALIZED (
-              SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
-              FROM words JOIN shown AS doc ON doc.capture_id = words.capture_id
+              SELECT doc.capture_id, bm25(words) AS score, doc.sequence, doc.screen
+              FROM words JOIN shown AS doc ON doc.row = words.rowid
               WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ? AND \(Self.inApp)
             ), best AS (
               SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
             )
             SELECT capture_id FROM best WHERE place = 1 ORDER BY score, sequence DESC LIMIT ?
             """, words.map { "\"\($0)\"" }.joined(separator: " OR "), from, to, app, app, max)
-        return try serve("search", query, ids)
+        return Answer(.array(try serve("search", query, ids)), lookedBackTo: since == nil && ids.count < max ? from : nil)
     }
 
     /// The newest captures first.
-    private func recent(_ args: [String: Any]) throws -> [CanonicalJSON] {
-        let app = try app(args)
-        return try serve("recent", "recent", memory.ids("SELECT capture_id FROM shown WHERE \(Self.inApp) ORDER BY sequence DESC LIMIT ?", app, app, try limit(args, 10)))
+    private func recent(_ args: [String: Any]) throws -> Answer {
+        let (app, max, start) = (try app(args), try limit(args, 10), try lookBack())
+        try reach(start)
+        let ids = memory.ids("SELECT capture_id FROM shown WHERE captured_at >= ? AND \(Self.inApp) ORDER BY sequence DESC LIMIT ?", start, app, app, max)
+        return Answer(.array(try serve("recent", "recent", ids)), lookedBackTo: ids.count < max ? start : nil)
     }
 
     /// Everything captured between two times (by default the last hour), in the order captured.
     private func timeline(_ args: [String: Any]) throws -> Answer {
-        let (start, end) = try span(args)
-        let (app, max, after) = (try app(args), try limit(args, 100), try after(args))
+        let after = try after(args)
+        let (start, end) = try span(args, after: after.at)
+        let (app, max) = (try app(args), try limit(args, 100))
+        try reach(start)
         return try consistent {
             let wanted = memory.ids("""
                 SELECT capture_id FROM shown WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) AND \(Self.inApp)
@@ -200,11 +309,13 @@ public final class Recall {
     private func transcript(_ args: [String: Any]) throws -> Answer {
         let device = args["device"].flatMap { $0 is NSNull ? nil : $0 }
         guard device == nil || ["input", "output"].contains(device as? String ?? "") else { throw ToolError.invalid("device must be input or output") }
-        let (start, end) = try span(args)
+        let after = try after(args)
+        let (start, end) = try span(args, after: after.at)
         let which = device as? String
         // The microphone is ambient speech from it and dictation; this Mac is what it played.
         let filter = ["input": "AND (source_app = 'input' OR source = 'dictation')", "output": "AND source_app = 'output'"][which ?? ""] ?? ""
-        let (max, after) = (try limit(args, 100), try after(args))
+        let max = try limit(args, 100)
+        try reach(start)
         return try consistent {
             let wanted = memory.ids("""
                 SELECT capture_id FROM shown WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) \(filter)
@@ -223,8 +334,11 @@ public final class Recall {
     /// session's latest screen text; and everything said in the five minutes before this call, newest
     /// first, so a grant's row cap drops the oldest.
     private func now() throws -> CanonicalJSON {
-        try consistent {
-            let session = sessions().last
+        let start = try lookBack()
+        try reachSession(start)
+        return try consistent {
+            // Of the last 30 days, as search is, whatever memory holds: older than that isn't now.
+            let session = sessions().last { session in session.endedAt.map { $0 > start } ?? true }
             let latest = memory.ids("SELECT capture_id FROM shown WHERE capture_type = 'activity' ORDER BY captured_at DESC, sequence DESC LIMIT 1")
             let screen = session.map { session in
                 memory.ids("""
@@ -247,6 +361,7 @@ public final class Recall {
     private func session(_ args: [String: Any]) throws -> Answer {
         guard let id = args["id"] as? String else { throw ToolError.invalid("id must be a session id") }
         let (max, after) = (try limit(args, 100), try after(args))
+        if id.hasPrefix(Self.sessionId), let began = try place(String(id.dropFirst(Self.sessionId.count))) { try reachSession(began.at) }
         return try consistent {
             guard let session = sessions().first(where: { $0.id == id }) else { return Answer(Self.result(nil, try serve("session", id, []))) }
             let wanted = memory.ids("""
@@ -264,13 +379,14 @@ public final class Recall {
     /// The sessions under way between two times (by default the last day), oldest first: each one's id
     /// and times, and in the same order the activity capture that began it, which says what it was.
     private func sessions(_ args: [String: Any]) throws -> Answer {
-        let (start, end) = try span(args, hours: 24)
         let (app, max) = (try app(args), try limit(args, 100))
         var from = (at: "", sequence: 0)
         if let after = args["after"], !(after is NSNull) {
             guard let text = after as? String, text.hasPrefix(Self.sessionId) else { throw ToolError.invalid("after must be a session id") }
             from = try position(String(text.dropFirst(Self.sessionId.count)))
         }
+        let (start, end) = try span(args, hours: 24, after: from.at)
+        try reachSession(start)
         return try consistent {
             var wanted: [Sessions.Session] = []
             for session in sessions() where session.startedAt <= end && session.startedAt >= from.at && (session.endedAt.map { $0 > start } ?? true) {
@@ -344,12 +460,11 @@ public final class Recall {
     }
 
     /// `from` and `to`, by default the hour (or as many as are given) up to now. A page that goes on
-    /// from the last starts where that ended: an hour before now has moved on since, and would skip some.
-    private func span(_ args: [String: Any], hours: Double = 1) throws -> (String, String) {
+    /// from the last starts where that ended (`after`, empty for none): an hour before now has moved on
+    /// since, and would skip some.
+    private func span(_ args: [String: Any], hours: Double = 1, after: String) throws -> (String, String) {
         let end = try time(args, "to") ?? CaptureStore.iso(Date())
-        if let after = args["after"], !(after is NSNull), try time(args, "from") == nil { return (Self.always, end) }
-        let start = try time(args, "from") ?? CaptureStore.iso((CaptureStore.date(end) ?? Date()).addingTimeInterval(-3600 * hours))
-        return (start, end)
+        return (try time(args, "from") ?? (after.isEmpty ? Self.time(end, back: 3600 * hours) : after), end)
     }
 
     /// Only an app whose name holds the letters given, in any case, when any are: bound twice. The app
@@ -371,12 +486,18 @@ public final class Recall {
 
     /// Where a capture this reader has read is, or was before it was revoked.
     private func position(_ captureId: String?) throws -> (at: String, sequence: Int) {
-        guard let captureId, let row = memory.rows("""
+        guard let captureId, let place = try place(captureId) else { throw ToolError.invalid("after must be the id of a capture this server has read") }
+        return place
+    }
+
+    /// Where a capture is: its time and sequence. One not in memory (from further back, or read by this
+    /// server before it was last started) is looked up through the grant; nil for one the grant doesn't give.
+    private func place(_ captureId: String) throws -> (at: String, sequence: Int)? {
+        if let row = memory.rows("""
             SELECT captured_at, sequence FROM doc WHERE capture_id = ? UNION ALL SELECT captured_at, sequence FROM gone WHERE capture_id = ?
-            """, captureId, captureId).first, let at = row[0] as? String, let sequence = row[1] as? Int else {
-            throw ToolError.invalid("after must be the id of a capture this server has read")
-        }
-        return (at, sequence)
+            """, captureId, captureId).first, let at = row[0] as? String, let sequence = row[1] as? Int { return (at, sequence) }
+        guard let envelope = try serve("index", "index", [captureId]).first, let at = Self.parts(envelope).provenance["captured_at"] as? String else { return nil }
+        return (at, Self.sequence(envelope))
     }
 
     private func limit(_ args: [String: Any], _ fallback: Int) throws -> Int {

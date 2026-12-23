@@ -144,6 +144,8 @@ jobs:
           node packages/schema/bin/eval.js --days 30 --server "${server}"
           # And with every screen captured six times over, as one with a clock on it is.
           node packages/schema/bin/eval.js --days 3 --repeats 6 --server "${server}"
+          # And a year of history, half of it expired since: an agent's first question still answers in seconds.
+          node packages/schema/bin/eval.js --days 365 --expired 185 --cold-start-ms 5000 --server "${server}"
 
   # Developer Certificate of Origin (GOVERNANCE.md): every commit in a pull
   # request carries a Signed-off-by trailer naming its author. Sign off with

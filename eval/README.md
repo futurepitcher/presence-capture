@@ -11,6 +11,7 @@ never 0.
 npm run eval                                              # the reference, three days
 npm run eval -- --days 30                                 # with 30 days of filler: about 18,000 captures
 npm run eval -- --days 3 --repeats 6                      # every screen captured six times over
+npm run eval -- --days 365 --expired 185                  # a year of history, half of it expired since
 npm run eval -- --days 30 --server /path/to/pcap-mcp      # any MCP server
 npm run eval -- --days 30 --asked-by related              # with the words an agent searched for
 npm run eval -- --days 30 --embed <command> --server ...  # a candidate model for search by meaning
@@ -51,7 +52,8 @@ does, not a promise about every one.
   beside the server, with every call a quarter second after the last, so each
   one has a new batch to index and can meet a write. The latency target
   applies to the second;
-- the cold start: the first call, which builds the server's memory;
+- the cold start: the first call, which builds the server's memory (with
+  `--cold-start-ms`, a slower one fails the run);
 - with `--repeats`, how much of what `search` answered with was a different
   screen each time;
 - the questions missed in the top five.

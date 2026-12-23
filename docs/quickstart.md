@@ -90,7 +90,8 @@ turns remembering and Tidy What I Say on or off.
 
 Press the button for your agent: **Claude Code**, **Claude Desktop**,
 **Cursor**, **Codex** or **Gemini CLI**. The app shows the change it will make to the agent's settings, and
-asks. See [connect.md](connect.md) for what it does and how to undo it.
+asks. **Hide Apps…** there keeps apps you choose from that agent. See
+[connect.md](connect.md) for what it does and how to undo it.
 
 Press **Done**. Closing the window, by Done or otherwise, means it isn't shown at
 launch again. To see it again, choose **Set Up Presence Capture…** in the menu.
