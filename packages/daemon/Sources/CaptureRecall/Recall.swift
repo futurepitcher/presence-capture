@@ -114,8 +114,12 @@ public final class Recall {
             memory.run("DELETE FROM doc WHERE capture_id = ?", id)
             memory.run("DELETE FROM words WHERE capture_id = ?", id)
         }
-        // The words of a revoked screen go too: nothing of it stays in memory.
-        if !revoked.isEmpty { screens.forget(Set(revoked)) }
+        if !revoked.isEmpty {
+            // Nothing of them stays in memory: FTS5 only marks a deleted row's words as gone until its
+            // index is merged, and a screen's words are remembered besides.
+            memory.run("INSERT INTO words (words) VALUES ('optimize')")
+            screens.forget(Set(revoked))
+        }
         afterRevocation = through
     }
 
@@ -174,12 +178,14 @@ public final class Recall {
     private func timeline(_ args: [String: Any]) throws -> Answer {
         let (start, end) = try span(args)
         let (app, max, after) = (try app(args), try limit(args, 100), try after(args))
-        let wanted = memory.ids("""
-            SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) AND \(Self.inApp)
-            ORDER BY captured_at, sequence LIMIT ?
-            """, start, end, after.at, after.sequence, app, app, max + 1)
-        let (served, next) = try page("timeline", "\(start)/\(end)", wanted, max)
-        return Answer(.array(served), next: next)
+        return try consistent {
+            let wanted = memory.ids("""
+                SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) AND \(Self.inApp)
+                ORDER BY captured_at, sequence LIMIT ?
+                """, start, end, after.at, after.sequence, app, app, max + 1)
+            let (served, next) = try page("timeline", "\(start)/\(end)", wanted, max)
+            return Answer(.array(served), next: next)
+        }
     }
 
     /// What was said between two times, in order: from the microphone (input), this Mac (output), or both.
@@ -191,14 +197,17 @@ public final class Recall {
         // The microphone is ambient speech from it and dictation; this Mac is what it played.
         let filter = ["input": "AND (source_app = 'input' OR source = 'dictation')", "output": "AND source_app = 'output'"][which ?? ""] ?? ""
         let (max, after) = (try limit(args, 100), try after(args))
-        let wanted = memory.ids("""
-            SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) \(filter)
-            ORDER BY captured_at, sequence LIMIT ?
-            """, start, end, after.at, after.sequence, max + 1)
-        let (served, next) = try page("transcript", "\(start)/\(end)/\(which ?? "")", wanted, max)
-        return Answer(.array(served), next: next)
+        return try consistent {
+            let wanted = memory.ids("""
+                SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) \(filter)
+                ORDER BY captured_at, sequence LIMIT ?
+                """, start, end, after.at, after.sequence, max + 1)
+            let (served, next) = try page("transcript", "\(start)/\(end)/\(which ?? "")", wanted, max)
+            return Answer(.array(served), next: next)
+        }
     }
 
+    private static let always = "0000-01-01T00:00:00.000Z"
     private static let never = "9999-12-31T23:59:59.999Z"
 
     /// What the person is doing now: the latest session; the latest activity, which says so if the
@@ -272,9 +281,9 @@ public final class Recall {
         }
     }
 
-    /// A session answer computed from memory and served through the grant, with nothing revoked in
-    /// between: a session is derived from several captures, and the store only re-checks the
-    /// envelopes it serves. If anything was revoked meanwhile, memory is brought up to date and the
+    /// An answer computed from memory and served through the grant, with nothing revoked in between: a
+    /// session is derived from several captures, and a page says whether there's more, while the store
+    /// only re-checks the envelopes it serves. If anything was revoked meanwhile, memory is brought up to date and the
     /// answer computed again.
     private func consistent<T>(_ answer: () throws -> T) throws -> T {
         for _ in 0..<3 {
@@ -326,9 +335,11 @@ public final class Recall {
         return CaptureStore.iso(date)
     }
 
-    /// `from` and `to`, by default the hour (or as many as are given) up to now.
+    /// `from` and `to`, by default the hour (or as many as are given) up to now. A page that goes on
+    /// from the last starts where that ended: an hour before now has moved on since, and would skip some.
     private func span(_ args: [String: Any], hours: Double = 1) throws -> (String, String) {
         let end = try time(args, "to") ?? CaptureStore.iso(Date())
+        if let after = args["after"], !(after is NSNull), try time(args, "from") == nil { return (Self.always, end) }
         let start = try time(args, "from") ?? CaptureStore.iso((CaptureStore.date(end) ?? Date()).addingTimeInterval(-3600 * hours))
         return (start, end)
     }
@@ -361,16 +372,18 @@ public final class Recall {
     }
 
     private func limit(_ args: [String: Any], _ fallback: Int) throws -> Int {
-        // No store holds a billion: one more than the limit is asked for, and mustn't overflow.
-        try whole(args, "limit").map { min($0, 1_000_000_000) } ?? fallback
+        try whole(args, "limit") ?? fallback
     }
 
-    /// A whole number, 1 or more; nil when it's not given.
+    /// A whole number, 1 or more; nil when it's not given. At most a billion, more than any store
+    /// holds: one more than a limit is asked for, and mustn't overflow.
     private func whole(_ args: [String: Any], _ name: String) throws -> Int? {
         guard let value = args[name], !(value is NSNull) else { return nil }
         guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-              let whole = Int(exactly: number.doubleValue), whole >= 1 else { throw ToolError.invalid("\(name) must be a whole number, 1 or more") }
-        return whole
+              number.doubleValue.isFinite, number.doubleValue >= 1, number.doubleValue == number.doubleValue.rounded() else {
+            throw ToolError.invalid("\(name) must be a whole number, 1 or more")
+        }
+        return Int(min(number.doubleValue, 1_000_000_000))
     }
 }
 

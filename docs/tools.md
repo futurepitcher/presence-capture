@@ -417,7 +417,8 @@ made by `pcap` or the app limits:
 text is never served, found or indexed. Its `activity` captures are served with no
 app, no address and the content `{"excluded":true,"state":"active"}`, as an app
 you excluded from capture has, so a session before it isn't said to have gone on
-through it.
+through it. Changing windows there isn't served at all. What an agent can still
+work out is how many captures it wasn't shown, from the gaps in `sequence`.
 
 **Every read is recorded.** The egress log gets one record per call, an empty
 answer included: the time, the client and grant, the tool, a hash of the query
@@ -447,7 +448,7 @@ JSON-RPC `error`.
 | The grant doesn't exist (a wrong id, or another store) | result, `isError: true` | `authorization denied: no grant: default deny` |
 | The grant was revoked | result, `isError: true` | `authorization denied: grant revoked` |
 | The grant expired | result, `isError: true` | `authorization denied: grant expired` |
-| Captures kept being revoked while `now` or `session` was computed | result, `isError: true` | `captures were revoked while this was being answered, three times over: ask again` |
+| Captures kept being revoked while an answer was put together | result, `isError: true` | `captures were revoked while this was being answered, three times over: ask again` |
 | `query` isn't text | error `-32602` | `query must be text` |
 | `from` or `to` isn't a valid time | error `-32602` | `from must be an ISO 8601 time` (or `to`) |
 | `limit` isn't a whole number of 1 or more | error `-32602` | `limit must be a whole number, 1 or more` |

@@ -41,9 +41,18 @@ enum Fit {
         return .object([(key, .object(changed + [("truncated_from", .int(length))]))])
     }
 
+    /// A word as the index matches it: in any case, and with or without its accents.
+    private static func plain(_ word: String) -> String {
+        var kept = String.UnicodeScalarView()
+        kept.append(contentsOf: word.decomposedStringWithCanonicalMapping.unicodeScalars.filter {
+            ![.nonspacingMark, .spacingMark, .enclosingMark].contains($0.properties.generalCategory)
+        })
+        return String(kept).lowercased()
+    }
+
     /// Where the first of these words is in a text; 0 when none is.
     private static func firstWord(_ text: [Unicode.Scalar], _ words: [String]) -> Int {
-        let wanted = Set(words.map { $0.lowercased() })
+        let wanted = Set(words.map(plain))
         guard !wanted.isEmpty else { return 0 }
         var i = 0
         while i < text.count {
@@ -53,7 +62,7 @@ enum Fit {
                 word.append(text[end])
                 end += 1
             }
-            if end > i, wanted.contains(String(word).lowercased()) { return i }
+            if end > i, wanted.contains(plain(String(word))) { return i }
             i = end + 1
         }
         return 0

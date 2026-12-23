@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openStore } from '@presence-capture/schema';
-import { createRecall, openMemory } from '../src/recall.js';
+import { createRecall, forgetWords, openMemory } from '../src/recall.js';
 
 const FUTURE = '2099-01-01T00:00:00.000Z';
 
@@ -79,4 +79,16 @@ test('recall: when revocations keep landing as an answer is served, the caller i
   assert.throws(() => recall.call('now', {}), ChangedError);
   recall.close();
   store.close();
+});
+
+test('memory: what is evicted from the index is overwritten there, not only marked as gone', () => {
+  const memory = openMemory();
+  memory.exec('CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content)');
+  const insert = memory.prepare('INSERT INTO words (capture_id, content) VALUES (?, ?)');
+  for (let i = 0; i < 50; i++) insert.run(`c${i}`, i === 7 ? 'zanzibarian' : `ordinary text ${i}`);
+  forgetWords(memory, ['c7']);
+  const holding = memory.prepare('SELECT block FROM words_data').all().filter(({ block }) => Buffer.from(block).includes('zanzibarian'));
+  assert.equal(holding.length, 0);
+  assert.equal(memory.prepare("SELECT count(*) AS n FROM words WHERE words MATCH 'ordinary'").get().n, 49);
+  memory.close();
 });

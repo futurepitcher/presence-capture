@@ -405,6 +405,25 @@ const DAY = [
 ];
 const windows = (answer) => answer.envelopes.map((e) => JSON.parse(e.presence_capture_untrusted.content).window);
 
+test('recall: a page with no from goes on from where the last ended, not from an hour before now', () => withServer({
+  seed: [90, 80, 70, 10].map((minutes, n) => ['standard', `note ${n + 1}`, { capturedAt: ago(minutes) }]),
+}, async ({ rpc }) => {
+  const [first] = envelopesFrom(await call(rpc, 'timeline', { from: ago(100), limit: 1 }));
+  const after = first.presence_capture_untrusted.provenance.capture_id;
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { after }))), ['note 2', 'note 3', 'note 4'], 'captures between the pages were skipped');
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { after, from: ago(75) }))), ['note 3', 'note 4']);
+}));
+
+test('recall: a word found without its accents is where the text is cut to', () => withServer({
+  seed: [['standard', `${'filler '.repeat(40)}the r\u00e9sum\u00e9 is here${' filler'.repeat(40)}`]],
+}, async ({ rpc }) => {
+  const [found] = envelopesFrom(await call(rpc, 'search', { query: 'resume', max_chars: 40 }));
+  assert.ok(found.presence_capture_untrusted.content.includes('r\u00e9sum\u00e9'), found.presence_capture_untrusted.content);
+  for (const max_chars of [1e30, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'resume', max_chars })).length, 1);
+  }
+}));
+
 test('recall: sessions lists the day, and each one opens by its id', () => withServer({ seed: DAY }, async ({ rpc }) => {
   const answer = resultOf(await call(rpc, 'sessions'));
   assert.deepEqual(Object.keys(answer), ['sessions', 'envelopes']);

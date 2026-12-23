@@ -33,7 +33,8 @@ function screenWords(text) {
   for (const { 0: word, index } of text.matchAll(WORD)) {
     const ofATime = /^\p{N}+$/u.test(word)
       && (/^:\p{N}/u.test(text.slice(index + word.length, index + word.length + 3)) || /\p{N}:$/u.test(text.slice(Math.max(0, index - 3), index)));
-    if (!ofATime) words.add(word);
+    // A letter with its accent is one, whether it's written as one character or two.
+    if (!ofATime) words.add(word.normalize('NFC'));
   }
   return words;
 }
@@ -69,6 +70,14 @@ function timeArg(value, name, fallback) {
   if (Number.isNaN(date.getTime())) throw new RangeError(`${name} must be an ISO 8601 time`);
   return date.toISOString();
 }
+
+/**
+ * `from`, by default so many hours before `end`. A page that goes on from the
+ * last starts where that ended: an hour before now has moved on since, and
+ * would skip some.
+ */
+const startArg = (from, end, hours, after) =>
+  timeArg(from, 'from', after == null ? new Date(Date.parse(end) - hours * HOUR).toISOString() : '0000-01-01T00:00:00.000Z');
 
 /** Part of an app's name to look for; null for every app. */
 function appArg(value) {
@@ -111,12 +120,14 @@ function fit(envelopes, max, words = []) {
 
 /** Where the first of these words is in a text, given and answered in characters; 0 when none is. */
 function firstWord(text, words) {
-  const wanted = new Set(words.map((w) => w.toLowerCase()));
+  // As the index matches a word: in any case, and with or without its accents.
+  const plain = (word) => word.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const wanted = new Set(words.map(plain));
   if (wanted.size === 0) return 0;
   for (let i = 0; i < text.length;) {
     let end = i;
     while (end < text.length && /[\p{L}\p{N}]/u.test(text[end])) end += 1;
-    if (end > i && wanted.has(text.slice(i, end).join('').toLowerCase())) return i;
+    if (end > i && wanted.has(plain(text.slice(i, end).join('')))) return i;
     i = end + 1;
   }
   return 0;
@@ -140,8 +151,19 @@ function limitArg(value, fallback) {
  */
 export function openMemory() {
   const memory = new DatabaseSync(':memory:');
-  memory.exec('PRAGMA temp_store = MEMORY');
+  // What's deleted is overwritten, not left in a page no longer used.
+  memory.exec('PRAGMA temp_store = MEMORY; PRAGMA secure_delete = ON');
   return memory;
+}
+
+/**
+ * Drops these captures' words from the index. FTS5 only marks a deleted row's
+ * words as gone until its index is merged, so it's merged now.
+ */
+export function forgetWords(memory, captureIds) {
+  const drop = memory.prepare('DELETE FROM words WHERE capture_id = ?');
+  for (const id of captureIds) drop.run(id);
+  memory.exec("INSERT INTO words (words) VALUES ('optimize')");
 }
 
 export function createRecall({ store, grantId }) {
@@ -221,10 +243,10 @@ export function createRecall({ store, grantId }) {
       // Where it was, never what: a reader paging through a day goes on from a capture forgotten since.
       memory.prepare('INSERT OR IGNORE INTO gone SELECT capture_id, captured_at, sequence FROM doc WHERE capture_id = ?').run(id);
       memory.prepare('DELETE FROM doc WHERE capture_id = ?').run(id);
-      memory.prepare('DELETE FROM words WHERE capture_id = ?').run(id);
     }
-    // The words of a revoked screen go too: nothing of it stays in memory.
     if (revoked.length > 0) {
+      forgetWords(memory, revoked.map((r) => r.capture_id));
+      // And a screen's words, remembered besides: nothing of them stays in memory.
       const gone = new Set(revoked.map((r) => r.capture_id));
       for (const [place, seen] of screens) screens.set(place, seen.filter((s) => !gone.has(s.id)));
     }
@@ -314,31 +336,37 @@ export function createRecall({ store, grantId }) {
     /** Everything captured between two times, in the order captured. */
     timeline({ from, to, app, after, limit } = {}) {
       const end = timeArg(to, 'to', new Date().toISOString());
-      const start = timeArg(from, 'from', new Date(Date.parse(end) - HOUR).toISOString());
+      const start = startArg(from, end, 1, after);
       const only = inApp(appArg(app));
       const max = limitArg(limit, 100);
-      const rows = memory.prepare(`
-        SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${only.clause}
-        ORDER BY captured_at, sequence LIMIT ?
-      `).all(start, end, ...afterArg(after), ...only.params, max + 1);
-      const { served, next } = page('timeline', `${start}/${end}`, rows, max);
-      return { answer: served, next };
+      const position = afterArg(after);
+      return consistent(() => {
+        const rows = memory.prepare(`
+          SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${only.clause}
+          ORDER BY captured_at, sequence LIMIT ?
+        `).all(start, end, ...position, ...only.params, max + 1);
+        const { served, next } = page('timeline', `${start}/${end}`, rows, max);
+        return { answer: served, next };
+      });
     },
 
     /** What was said between two times, in order: from the microphone (input), this Mac (output), or both. */
     transcript({ from, to, device, after, limit } = {}) {
       if (device != null && device !== 'input' && device !== 'output') throw new RangeError('device must be input or output');
       const end = timeArg(to, 'to', new Date().toISOString());
-      const start = timeArg(from, 'from', new Date(Date.parse(end) - HOUR).toISOString());
+      const start = startArg(from, end, 1, after);
       // The microphone is ambient speech from it and dictation; this Mac is what it played.
       const which = { input: "AND (source_app = 'input' OR source = 'dictation')", output: "AND source_app = 'output'" }[device] ?? '';
       const max = limitArg(limit, 100);
-      const rows = memory.prepare(`
-        SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${which}
-        ORDER BY captured_at, sequence LIMIT ?
-      `).all(start, end, ...afterArg(after), max + 1);
-      const { served, next } = page('transcript', `${start}/${end}/${device ?? ''}`, rows, max);
-      return { answer: served, next };
+      const position = afterArg(after);
+      return consistent(() => {
+        const rows = memory.prepare(`
+          SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${which}
+          ORDER BY captured_at, sequence LIMIT ?
+        `).all(start, end, ...position, max + 1);
+        const { served, next } = page('transcript', `${start}/${end}/${device ?? ''}`, rows, max);
+        return { answer: served, next };
+      });
     },
 
     /**
@@ -393,7 +421,7 @@ export function createRecall({ store, grantId }) {
      */
     sessions({ from, to, app, after, limit } = {}) {
       const end = timeArg(to, 'to', new Date().toISOString());
-      const start = timeArg(from, 'from', new Date(Date.parse(end) - 24 * HOUR).toISOString());
+      const start = startArg(from, end, 24, after);
       const max = limitArg(limit, 100);
       const only = inApp(appArg(app));
       if (after != null && (typeof after !== 'string' || !after.startsWith(SESSION_ID))) throw new RangeError('after must be a session id');
@@ -419,10 +447,10 @@ export function createRecall({ store, grantId }) {
   };
 
   /**
-   * A session answer computed from memory and served through the grant, with
-   * nothing revoked in between: a session is derived from several captures,
-   * and the store only re-checks the envelopes it serves. If anything was
-   * revoked meanwhile, memory is brought up to date and the answer computed
+   * An answer computed from memory and served through the grant, with nothing
+   * revoked in between: a session is derived from several captures, and a page
+   * says whether there's more, while the store only re-checks the envelopes it
+   * serves. If anything was revoked meanwhile, memory is brought up to date and the answer computed
    * again.
    */
   function consistent(answer) {
@@ -444,8 +472,8 @@ export function createRecall({ store, grantId }) {
       // Its own, and nothing an object inherits (`constructor`, `toString`).
       if (typeof name !== 'string' || !Object.hasOwn(tools, name)) throw new Error(`unknown tool: ${name}`);
       const tool = tools[name];
-      refresh();
       const max = maxCharsArg(args?.max_chars);
+      refresh();
       const { answer, next = null } = tool(args ?? {});
       if (max === null) return { answer, next };
       const words = name === 'search' ? args.query.match(WORD) ?? [] : [];
