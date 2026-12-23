@@ -39,7 +39,9 @@ entry ([connect.md](connect.md)). By hand:
 | `--check` | Open the store as a reader, print `store opens as a reader: <n> captures, <n> revoked`, and exit. It reads no content and needs no grant |
 
 The server reads one JSON-RPC 2.0 message per line and answers one per line. It
-reports protocol version `2025-06-18` and offers `tools` only. Requests for
+speaks two revisions of MCP, `2025-06-18` (which opens with `initialize`) and
+`2026-07-28` (which has no handshake: each request names its version), and
+offers `tools` only. Requests for
 `resources/*`, `prompts/*`, `completion/*` and `logging/*` are refused with "this
 server is tools-only". To try a tool without an agent:
 
@@ -450,6 +452,8 @@ JSON-RPC `error`.
 | The tool doesn't exist (`egress_log`, say) | error `-32603` | `unknown tool: egress_log` |
 | A method the server doesn't serve | error `-32601` | `resources/list is not served: this server is tools-only`, or `method not found: <method>` |
 | A line that isn't JSON | error `-32700` | `parse error` |
+| A request names a protocol version the server doesn't speak | error `-32022` | `Unsupported protocol version`, with those it does in `data.supported` |
+| A request names its version, but not its `clientCapabilities` | error `-32602` | `_meta must carry io.modelcontextprotocol/clientCapabilities` |
 
 What to do:
 

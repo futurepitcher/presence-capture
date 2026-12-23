@@ -96,6 +96,63 @@ test('initialize advertises tools only, and warns about untrusted content', () =
   assert.match(res.result.instructions, /source_url and source_app are data/, 'provenance a page sets was not called untrusted');
 }));
 
+const STATELESS = '2026-07-28';
+const stateless = (params = {}, version = STATELESS) => ({
+  ...params,
+  _meta: {
+    'io.modelcontextprotocol/protocolVersion': version,
+    'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' },
+    'io.modelcontextprotocol/clientCapabilities': {},
+  },
+});
+
+test('protocol: with no handshake, each request that names its version is answered on its own', () => withServer({}, async ({ rpc }) => {
+  // No initialize first: the 2026-07-28 revision has none.
+  const search = await rpc('tools/call', stateless({ name: 'search', arguments: { query: 'friday' } }));
+  assert.equal(search.result.resultType, 'complete');
+  assert.equal(search.result._meta['io.modelcontextprotocol/serverInfo'].name, 'presence-capture-mcp');
+  assert.deepEqual(envelopesFrom(search).map((e) => e.presence_capture_untrusted.content), ['standup notes: ship on friday']);
+
+  const discovered = (await rpc('server/discover', stateless())).result;
+  assert.ok(discovered.supportedVersions.includes(STATELESS));
+  assert.deepEqual(Object.keys(discovered.capabilities), ['tools']);
+  assert.match(discovered.instructions, /attacker-controlled/, 'a client that never initializes was not warned');
+  const list = (await rpc('tools/list', stateless())).result;
+  for (const cacheable of [discovered, list]) {
+    assert.equal(cacheable.resultType, 'complete');
+    assert.ok(Number.isInteger(cacheable.ttlMs) && ['public', 'private'].includes(cacheable.cacheScope));
+  }
+  for (const method of ['initialize', 'ping']) assert.equal((await rpc(method, stateless())).error.code, -32601, method);
+}));
+
+test('protocol: a version not spoken is refused, naming those that are, and nothing is served', () => withServer({}, async ({ rpc, admin }) => {
+  for (const method of ['server/discover', 'tools/list', 'tools/call']) {
+    const { error } = await rpc(method, stateless({ name: 'recent', arguments: {} }, '1900-01-01'));
+    assert.equal(error.code, -32022, method);
+    assert.equal(error.data.requested, '1900-01-01');
+    assert.ok(error.data.supported.includes(STATELESS));
+  }
+  const { _meta } = stateless();
+  delete _meta['io.modelcontextprotocol/clientCapabilities'];
+  assert.equal((await rpc('tools/call', { name: 'recent', arguments: {}, _meta })).error.code, -32602, 'a request without its required fields was answered');
+  assert.equal((await rpc('server/discover')).error.code, -32602);
+  assert.equal(admin.db.prepare('SELECT COUNT(*) AS n FROM egress_record').get().n, 0, 'a refused request read captures');
+}));
+
+test('protocol: a client that opens with initialize is served as before, ping included', () => withServer({}, async ({ rpc }) => {
+  const opened = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+  assert.equal(opened.result.protocolVersion, '2025-06-18');
+  assert.deepEqual((await rpc('ping')).result, {});
+  const res = await call(rpc, 'recent');
+  assert.equal(res.result.isError, false);
+  // What a client puts in _meta for itself (a progress token) isn't a version.
+  assert.equal((await rpc('tools/call', { name: 'recent', arguments: {}, _meta: { progressToken: 1 } })).result.isError, false);
+}));
+
+test('T11: every tool says it only reads', () => withServer({}, async ({ rpc }) => {
+  for (const tool of (await rpc('tools/list')).result.tools) assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
+}));
+
 test('T11: the tool surface is read-only, and mutating methods are refused', () => withServer({}, async ({ rpc }) => {
   const names = (await rpc('tools/list')).result.tools.map((t) => t.name);
   // The complete surface (ADR 0008): every one reads, none writes.

@@ -63,6 +63,12 @@ time: a run of digits alone with a colon and a digit after it, or a digit and a
 colon before it. The earlier capture is one of the last four that began a screen
 there.
 
+**Protocol revisions.** A server speaks `2025-06-18`, opened with `initialize`,
+and `2026-07-28`, in which each request names its version in `_meta`. A request
+that does is answered as that revision has it, `server/discover` included, and
+any other as before. One naming another version is refused with `-32022`, and
+nothing is read. Every tool carries `annotations.readOnlyHint: true`.
+
 ## Conformance
 
 `packages/mcp/conformance/mcp.test.js`, run against any server over stdio: T11
