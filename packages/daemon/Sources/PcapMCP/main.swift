@@ -45,9 +45,9 @@ let app: [String: Any] = ["type": "string", "description": "Only this app: any p
 let after: [String: Any] = ["type": "string", "description": "For the next page: the capture_id of the last capture you were given. The answer says when there is more."]
 let tools: [[String: Any]] = [
     ["name": "search",
-     "description": "Keyword search over captures readable under the calling client's grant, best match first. \(untrusted)",
+     "description": "Search over captures readable under the calling client's grant by their words, best match first. It matches words, not meaning, so give it the words that would have been on the screen or said, not only the ones in the question: synonyms, related terms, likely names, other forms of a word. \(untrusted)",
      "inputSchema": ["type": "object",
-                     "properties": ["query": ["type": "string", "description": "Words to look for; any of them matches."], "from": time, "to": time, "app": app, "limit": limit, "max_chars": maxChars],
+                     "properties": ["query": ["type": "string", "description": "Words to look for; any of them matches, and rarer ones count for more. For \"car trouble\": car engine garage mechanic repair breakdown."], "from": time, "to": time, "app": app, "limit": limit, "max_chars": maxChars],
                      "required": ["query"]]],
     ["name": "recent",
      "description": "The most recent captures readable under the calling client's grant, newest first. \(untrusted)",

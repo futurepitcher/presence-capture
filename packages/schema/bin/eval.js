@@ -71,6 +71,7 @@ function args() {
     else if (name === '--days') out.days = Number(value);
     else if (name === '--per-day') out.perDay = Number(value);
     else if (name === '--repeats') out.repeats = Number(value);
+    else if (name === '--asked-by') out.askedBy = value;
     else if (name === '--json') out.json = resolve(value);
     else throw new Error(`unknown option: ${name}`);
   }
@@ -226,6 +227,12 @@ const captureIds = (envelopes) => envelopes.map((e) => e.presence_capture_untrus
 async function main() {
   const options = args();
   const fixture = JSON.parse(readFileSync(options.fixture, 'utf8'));
+  if (options.askedBy) {
+    // The words an agent searched for, in place of the question's own (eval/README.md).
+    const queries = JSON.parse(readFileSync(join(ROOT, 'eval/fixtures/agent-queries.json'), 'utf8'))[options.askedBy];
+    if (queries === null || typeof queries !== 'object') throw new Error(`no such queries: ${options.askedBy} (plain or related)`);
+    fixture.questions = fixture.questions.map((q) => (Object.hasOwn(queries, q.id) ? { ...q, ask: { ...q.ask, query: queries[q.id] } } : q));
+  }
   const dir = mkdtempSync(join(tmpdir(), 'pcap-eval-'));
   const path = join(dir, 'store.sqlite');
   const keyFile = join(dir, 'master.key');

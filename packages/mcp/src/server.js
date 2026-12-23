@@ -44,10 +44,10 @@ const SESSION = 'A session is a stretch of active time in one app and window, co
 const TOOLS = [
   {
     name: 'search',
-    description: `Keyword search over captures readable under the calling client's grant, best match first. ${UNTRUSTED}`,
+    description: `Search over captures readable under the calling client's grant by their words, best match first. It matches words, not meaning, so give it the words that would have been on the screen or said, not only the ones in the question: synonyms, related terms, likely names, other forms of a word. ${UNTRUSTED}`,
     inputSchema: {
       type: 'object',
-      properties: { query: { type: 'string', description: 'Words to look for; any of them matches.' }, from: TIME, to: TIME, app: APP, limit: LIMIT, max_chars: MAX_CHARS },
+      properties: { query: { type: 'string', description: 'Words to look for; any of them matches, and rarer ones count for more. For "car trouble": car engine garage mechanic repair breakdown.' }, from: TIME, to: TIME, app: APP, limit: LIMIT, max_chars: MAX_CHARS },
       required: ['query'],
     },
   },

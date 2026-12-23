@@ -231,12 +231,13 @@ By keyword. `search` ranks captures with BM25 over an index held in memory, neve
 on disk ([ADR 0008](adr/0008-recall-indexes-in-memory.md)). It's strong when your
 words match the text and weaker when you paraphrase. On the project's eval (30 days,
 50 questions), recall at 5 was 100% on the 25 keyword questions and 60% on the 25
-paraphrased ones ([benchmarks.md](benchmarks.md)).
+paraphrased ones, asked word for word ([benchmarks.md](benchmarks.md)).
 
-Search by meaning was measured with Apple's on-device embeddings and was worse than
-keyword search alone (15 of 50, against 40 of 50), so 0.1 doesn't ship it. Work on a
-stronger model is parked for 0.2, and it ships only if it beats keyword search on
-the same eval.
+An agent doesn't ask word for word. It's a language model, so `search` tells it to
+add related words, and it does the part that needs meaning. With the queries an
+agent wrote, having seen only the questions, all 25 paraphrased ones were answered.
+Apple's on-device embeddings answered 1 of the 25, so the app runs no embedding
+model.
 
 ## Compatibility
 

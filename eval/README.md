@@ -12,6 +12,7 @@ npm run eval                                              # the reference, three
 npm run eval -- --days 30                                 # with 30 days of filler: about 18,000 captures
 npm run eval -- --days 3 --repeats 6                      # every screen captured six times over
 npm run eval -- --days 30 --server /path/to/pcap-mcp      # any MCP server
+npm run eval -- --days 30 --asked-by related              # with the words an agent searched for
 npm run eval -- --days 30 --embed <command> --server ...  # a candidate model for search by meaning
 ```
 
@@ -34,6 +35,13 @@ it, so the store holds each of them that many times, as a real one does: a
 window is captured again whenever its image changes. Search should answer as if
 each had been captured once.
 
+`--asked-by` asks the paraphrased questions as an agent did, from
+`fixtures/agent-queries.json`: `plain` with the description `search` used to have,
+`related` with the one it has now, which asks for related words. The agent was
+given the 25 questions and that description, and saw no capture, no answer and no
+keyword question. One model wrote both, once, so take it as what a strong agent
+does, not a promise about every one.
+
 ## What it reports
 
 - recall@1 and recall@5, and MRR over the first ten results, for all
@@ -53,6 +61,7 @@ each had been captured once.
 ## Where it stands
 
 [`docs/benchmarks.md`](../docs/benchmarks.md) has the current numbers.
-Keyword search answers every keyword question and 60% of paraphrased ones.
+Keyword search answers every keyword question and 60% of paraphrased ones asked
+word for word, and all of them asked with the words an agent searched for.
 Search by meaning with Apple's on-device embeddings was measured, and made
 things worse, so 0.1 doesn't use it (ADR 0008, amended).

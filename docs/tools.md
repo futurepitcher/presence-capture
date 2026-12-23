@@ -184,8 +184,12 @@ screen can be in the store many times. `search` answers with the best match of
 them alone: captures of one app, at one address if it's a page, within an hour
 of the first, that share at least 90% of their words, the time on a clock
 aside. `timeline` and `session` have them
-all. A query with no words returns `[]`. It matches words, not
-meaning, so search for the words the screen would have shown.
+all. A query with no words returns `[]`.
+
+It matches words, not meaning, and the agent supplies the meaning: the tool's
+description asks it for related words as well as the question's own. Asked "how
+much was the power bill", a good query is `electricity power bill utility amount
+due`. That finds what embeddings didn't ([benchmarks.md](benchmarks.md#search-by-meaning)).
 
 ```json
 { "name": "search", "arguments": { "query": "SpeechAnalyzer npm", "limit": 2 } }

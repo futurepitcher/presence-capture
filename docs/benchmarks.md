@@ -55,18 +55,41 @@ now answers with one capture of each. Measured on the reference server on
 npm run eval -- --days 3 --repeats 6
 ```
 
-Search by meaning was measured the same way, with Apple's on-device sentence
-embedding and the same 30 days:
+## Search by meaning
 
-| Ranking | Recall@5 |
-|---|---|
-| Keyword (BM25) alone | 40/50 |
-| Embeddings alone | 15/50, and 1 of the 25 paraphrased questions |
-| The two fused (reciprocal rank) | 37/50 |
+Two ways to find what a question means, not only what it says, measured on the
+same 30 days. Recall@5:
 
-So 0.1 searches by keyword
-([ADR 0008, amended](adr/0008-recall-indexes-in-memory.md)). A stronger model
-has to beat 40/50 on this eval before it ships.
+| | All 50 | 25 paraphrased |
+|---|---|---|
+| Keyword search, the question word for word | 40 | 15 |
+| Apple's on-device sentence embedding (2026-10-10) | 15 | 1 |
+| The two fused (reciprocal rank) | 37 | |
+| Keyword search, as an agent asks, with `search`'s old description | 49 | 24 |
+| Keyword search, as an agent asks, with the one it has now | **50** | **25** |
+
+The caller is a language model already. Told that `search` matches words, and
+asked for related ones, it turns "how do you combine several ranked lists" into
+`reciprocal rank fusion RRF merge combine ranked lists ranking scores`. So the app
+runs no model of its own, which would cost storage and battery, and keep one more
+thing made from your screen
+([ADR 0008](adr/0008-recall-indexes-in-memory.md)).
+
+```sh
+npm run eval -- --days 30 --asked-by related
+```
+
+- **How the queries were made:** Claude was given the 25 questions and the tool's
+  description, and nothing else: no capture, no answer, no keyword question. It
+  wrote each set in one pass on 2026-12-23, and they're kept as written in
+  [`agent-queries.json`](https://github.com/futurepitcher/presence-capture/blob/main/eval/fixtures/agent-queries.json).
+- **What it doesn't show:** one model, one pass and a synthetic store. A weaker
+  model may add fewer words. The one question between the two descriptions is
+  within chance.
+- **What was ruled out:** Core Spotlight searches by meaning, but over an index it
+  keeps on disk, which Forget couldn't prove erased. Apple's language model needs
+  Apple Intelligence turned on, and Apple says a program with no window has a rate
+  limit, which `pcap-mcp` is.
 
 ## The live forget check
 
