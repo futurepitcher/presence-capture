@@ -40,6 +40,25 @@ final class AdminTests: XCTestCase {
         XCTAssertNotNil(try store.grants().first { $0.grantId == first }?.revokedAt)
     }
 
+    func testAppsToHideAreTheMostCapturedFirstWithoutForgottenOnes() throws {
+        let store = try store()
+        let now = Date()
+        func capture(_ app: String?, _ text: String, type: String = "screen_text", source: String = "screen") throws {
+            _ = try store.append(NewCapture(capturedAt: now, captureType: type, source: source, sourceApp: app, contentText: text))
+        }
+        XCTAssertEqual(try store.appsByUse(), [])
+        _ = try store.append(NewCapture(capturedAt: now.addingTimeInterval(-7200), captureType: "screen_text", source: "screen",
+                                        sourceApp: "org.example.Forgotten", contentText: "one"))
+        try capture("org.example.Notes", "two")
+        try capture("org.example.Mail", "three")
+        try capture("org.example.mail", "four")
+        try capture(nil, "five")
+        try capture("microphone", "six", type: "audio_transcript", source: "ambient_audio")
+        _ = try store.revoke(scopeKind: "time_range",
+                             scopeValue: "\(CaptureStore.iso(now.addingTimeInterval(-10_800)))/\(CaptureStore.iso(now.addingTimeInterval(-3600)))")
+        XCTAssertEqual(try store.appsByUse(), ["org.example.Mail", "org.example.Notes"])
+    }
+
     func testEgressIsCountedByDayClientToolAndTypeNeverContent() throws {
         let store = try store()
         _ = try store.append(NewCapture(capturedAt: Date(), captureType: "screen_text", source: "screen", contentText: "secret on screen"))
