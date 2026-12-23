@@ -70,7 +70,7 @@ same 30 days. Recall@5:
 
 The caller is a language model already. Told that `search` matches words, and
 asked for related ones, it turns "how do you combine several ranked lists" into
-`reciprocal rank fusion RRF merge combine ranked lists ranking scores`. So the app
+`reciprocal rank fusion RRF merge combine ranked lists ranking scores hybrid search`. So the app
 runs no model of its own, which would cost storage and battery, and keep one more
 thing made from your screen
 ([ADR 0008](adr/0008-recall-indexes-in-memory.md)).

@@ -218,6 +218,8 @@ func connect(_ arguments: Arguments) throws {
     let server = try pcapMCP(arguments)
     let entry = entry(arguments, server: server)
     let grant = try grant(for: client.rawValue, arguments)
+    // Asked for nothing in particular, it reads what the connection it replaces did.
+    let limited = ["types", "levels", "apps", "hide-apps"].contains { arguments.options[$0] != nil }
     let show = { (plan: ConnectPlan) in
         print("Connect \(client.name) to Presence Capture\n")
         print("  Grant \(plan.grantId) for \(client.rawValue): \(describe(grant)).")
@@ -228,7 +230,9 @@ func connect(_ arguments: Arguments) throws {
         print("\n\(plan.diff)\n")
     }
     if arguments.set.contains("dry-run") {
-        show(try connector.plan(client, entry: entry("grn_(issued when it's written)")))
+        let plan = try connector.plan(client, entry: entry("grn_(issued when it's written)"))
+        show(plan)
+        if plan.replacing != nil, !limited { print("Any limits on apps and types that the connection it replaces has are kept.") }
         return
     }
     let interactive = isatty(STDIN_FILENO) == 1
@@ -237,8 +241,6 @@ func connect(_ arguments: Arguments) throws {
     }
     let store = try openStore(arguments)
     defer { store.close() }
-    // Asked for nothing in particular, it reads what the connection it replaces did.
-    let limited = ["types", "levels", "apps", "hide-apps"].contains { arguments.options[$0] != nil }
     let connection = try connector.connect(client, store: store, grant: grant, keepLimits: !limited, entry: entry) { plan in
         show(plan)
         return arguments.set.contains("yes") || ask("Write this? [y/N]")

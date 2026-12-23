@@ -222,6 +222,7 @@ final class ConnectTests: XCTestCase {
             "note = \"\"\"\nnever closed\n",
             "[mcp_servers.presence-capture]\ncommand = \"x\"\nenv.HOME = \"/other\"\n",
             "model = \"gpt\"\r\n",
+            "[mcp_servers.\"presence\\u002dcapture\"]\ncommand = \"x\"\n",
         ] {
             let file = try write(text, to: .codex)
             XCTAssertThrowsError(try connector().plan(.codex, entry: entry("grn_new")), text) { error in
@@ -325,8 +326,35 @@ final class ConnectTests: XCTestCase {
         XCTAssertEqual(kept.captureTypes, ["screen_text"])
         XCTAssertEqual(kept.privacyLevels, ["standard"], "a level is asked for each time, never carried on")
         // Asked to start over, it does.
-        let fresh = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { _ in true })
+        let fresh = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { plan in
+            XCTAssertEqual(plan.notes.first?.contains("starts over") , true, "limits were dropped, and nothing said so")
+            return true
+        })
         XCTAssertEqual(try store.grants().first { $0.grantId == fresh.grantId }?.hiddenApps, [])
+    }
+
+    func testAConnectionMadeWhileThisOneWasShownIsNotReplacedByAWiderOne() throws {
+        let store = try store()
+        var other: Connection?
+        XCTAssertThrowsError(try connector().connect(.codex, store: store, grant: grant(.codex), keepLimits: true, entry: entry) { _ in
+            guard other == nil else { return true }
+            var limited = grant(.codex)
+            limited.hiddenApps = ["com.apple.MobileSMS"]
+            other = try connector().connect(.codex, store: store, grant: limited, entry: entry) { _ in true }
+            return true
+        }) { error in
+            guard case ConnectError.changed = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(try store.grants().filter { $0.isActive() }.map(\.grantId), [try XCTUnwrap(other).grantId])
+    }
+
+    func testAMultiLineSettingOfOursThatEndsLikeACommentIsKeptWhole() throws {
+        let note = "note = \"\"\"\nuse it\n# often\"\"\""
+        let file = try write("[mcp_servers.presence-capture]\ncommand = \"x\"\n\(note)\n# the end\n", to: .codex)
+        try connector().apply(try connector().plan(.codex, entry: entry("grn_new")))
+        let after = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(after.hasPrefix("# the end\n\n[mcp_servers.presence-capture]\n"), after)
+        XCTAssertTrue(after.hasSuffix("\(note)\n"), after)
     }
 
     func testConnectingAgainRevokesTheGrantItReplaces() throws {

@@ -29,6 +29,8 @@ struct CodexConfig {
             if state.isClosed, let header = Self.header(line) {
                 if path == [Self.table, serverName] { Self.giveBack(&ours, to: &rest) }
                 path = header.path
+                // Escaped, a name could be ours without looking it.
+                guard !path.contains(where: { $0.contains("\\") }) else { throw Unclear(why: "a table's name in it is written with escapes") }
                 if path.starts(with: [Self.table, serverName]) {
                     guard path.count == 2, !header.array else { throw Unclear(why: "its \(serverName) entry has tables of its own") }
                     found += 1
@@ -76,7 +78,13 @@ struct CodexConfig {
 
     /// A comment after our table's last setting is about what follows, so it stays there.
     private static func giveBack(_ ours: inout [String], to rest: inout [String]) {
-        let end = (ours.lastIndex { !isComment($0) && !isBlank($0) } ?? -1) + 1
+        // Past the last line of a setting, however many lines each runs on for.
+        var (end, state) = (0, State())
+        for (i, line) in ours.enumerated() {
+            let begins = state.isClosed
+            state.read(line)
+            if !begins || !(isComment(line) || isBlank(line)) { end = i + 1 }
+        }
         if let comment = ours[end...].firstIndex(where: isComment) { rest += ours[comment...] }
         ours.removeSubrange(end...)
     }
@@ -99,6 +107,8 @@ struct CodexConfig {
                     guard left.hasPrefix(quotes) else { left = left.dropFirst(); continue }
                     left = left.dropFirst(3)
                     string = nil
+                    // Up to two quotes more are the end of what it holds.
+                    for _ in 0..<2 where left.first == quotes.first { left = left.dropFirst() }
                 } else if left.hasPrefix("\"\"\"") || left.hasPrefix("'''") {
                     string = String(left.prefix(3))
                     left = left.dropFirst(3)

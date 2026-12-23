@@ -24,7 +24,7 @@ can ask once it's connected, see [tools.md](tools.md).
    replaced, and the grant it used is revoked. The new grant keeps the old one's
    limits on apps and types, and the change you're shown says so. Give any of
    `--types`, `--levels`, `--apps` or `--hide-apps` to start over: the limits are
-   then only what you name.
+   then only what you name, and you're shown the ones that go.
 
 If you say no, or the write fails, the grant it issued is revoked again. A grant
 that can't be revoked is reported, with the command that revokes it.

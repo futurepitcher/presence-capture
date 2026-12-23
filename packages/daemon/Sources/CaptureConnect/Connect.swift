@@ -519,20 +519,24 @@ extension Connector {
     /// while the change was shown is worked out and shown again, up to three times.
     ///
     /// `entry` makes the server entry for the grant. With `keepLimits`, the new grant is held to what
-    /// the replaced one was (its apps, kinds and sources), and the plan's notes say so: connecting
-    /// again never quietly shows an agent what it was kept from.
+    /// the replaced one was (its apps, kinds and sources). Kept or not, the plan's notes say what
+    /// becomes of them: connecting again never quietly shows an agent what it was kept from.
     public func connect(_ client: Client, store: CaptureStore, grant asked: NewGrant, keepLimits: Bool = false, entry: (String) -> ServerEntry,
                         confirm: (ConnectPlan) throws -> Bool) throws -> Connection? {
         // Before a grant is issued: one issued for nothing would only be withdrawn again.
         try check(client)
         var (grant, notes) = (asked, [String]())
-        if keepLimits, let old = try plan(client, entry: entry("")).replacing, let was = try store.grants().first(where: { $0.grantId == old }) {
-            (grant.apps, grant.hiddenApps, grant.captureTypes, grant.sources) = (was.apps, was.hiddenApps, was.captureTypes, was.sources)
-            let limits = [was.apps.contains("*") ? nil : "only what's captured in \(was.apps.joined(separator: ", "))",
-                          was.hiddenApps.isEmpty ? nil : "nothing captured in \(was.hiddenApps.joined(separator: ", "))",
-                          was.captureTypes.contains("*") ? nil : "only \(was.captureTypes.joined(separator: ", ")) captures",
-                          was.sources.contains("*") ? nil : "only from \(was.sources.joined(separator: ", "))"].compactMap { $0 }
-            if !limits.isEmpty { notes = ["The limits on the connection it replaces are kept: \(limits.joined(separator: "; "))."] }
+        let replacing = try plan(client, entry: entry("")).replacing
+        if let replacing {
+            if let was = try store.grants().first(where: { $0.grantId == replacing }) {
+                if keepLimits { (grant.apps, grant.hiddenApps, grant.captureTypes, grant.sources) = (was.apps, was.hiddenApps, was.captureTypes, was.sources) }
+                let limits = Self.limits(was)
+                if !limits.isEmpty {
+                    notes = [(keepLimits ? "The limits on the connection it replaces are kept: " : "The connection it replaces was limited, and this one starts over. It was given: ") + limits + "."]
+                }
+            } else {
+                notes = ["The grant of the connection it replaces isn't in this store, so any limits it had aren't known, and aren't kept."]
+            }
         }
         let grantId = try store.issueGrant(grant)
         let new = entry(grantId)
@@ -544,7 +548,7 @@ extension Connector {
         }
         let made: (plan: ConnectPlan, backup: URL?)?
         do {
-            made = try confirmAndApply(client, entry: new, notes: notes, confirm: confirm)
+            made = try confirmAndApply(client, entry: new, replacing: replacing, notes: notes, confirm: confirm)
         } catch {
             try withdraw(after: "\(error)")
             throw error
@@ -578,12 +582,25 @@ extension Connector {
         return Connection(grantId: grantId, expiresAt: grant.expiresAt, backup: made.backup, revoked: revoked, stillActive: stillActive)
     }
 
-    private func confirmAndApply(_ client: Client, entry: ServerEntry, notes: [String], confirm: (ConnectPlan) throws -> Bool) throws -> (plan: ConnectPlan, backup: URL?)? {
+    /// What a grant is held to, in words; empty when it reads every app, kind and source.
+    private static func limits(_ grant: GrantInfo) -> String {
+        var said: [String] = []
+        if !grant.apps.contains("*") { said.append("only what's captured in \(grant.apps.joined(separator: ", "))") }
+        if !grant.hiddenApps.isEmpty { said.append("nothing captured in \(grant.hiddenApps.joined(separator: ", "))") }
+        if !grant.captureTypes.contains("*") { said.append("only \(grant.captureTypes.joined(separator: ", ")) captures") }
+        if !grant.sources.contains("*") { said.append("only from \(grant.sources.joined(separator: ", "))") }
+        return said.joined(separator: "; ")
+    }
+
+    private func confirmAndApply(_ client: Client, entry: ServerEntry, replacing: String?, notes: [String], confirm: (ConnectPlan) throws -> Bool) throws -> (plan: ConnectPlan, backup: URL?)? {
         var attempt = 0
         while true {
             attempt += 1
             var plan = try self.plan(client, entry: entry)
             plan.notes += notes
+            // Connected by something else meanwhile, perhaps with limits of its own: what this grant
+            // was held to was worked out from another.
+            guard plan.replacing == replacing else { throw ConnectError.changed(path: plan.file.path) }
             guard try confirm(plan) else { return nil }
             do {
                 return (plan, try apply(plan))
