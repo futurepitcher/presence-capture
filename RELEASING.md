@@ -29,6 +29,9 @@ in [docs/verify.md](docs/verify.md).
    including the checks that must fail. Then publish it.
 5. Update the cask in `futurepitcher/homebrew-tap` (its source is in
    `packaging/homebrew/`) with the version and the DMG's SHA-256.
+6. After 0.1.0, take out what says it isn't out yet: the note and the install
+   list in [README.md](README.md), and the one in
+   [docs/quickstart.md](docs/quickstart.md).
 
 A **dry run** is `release.yml` dispatched on a `v0.0.*` tag (`v0.0.0`), and
 the workflow refuses a dispatch on any other: the verify command can't tell a

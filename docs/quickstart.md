@@ -16,6 +16,9 @@ an agent a question.
 
 ## Install
 
+**0.1 isn't out yet**, so for now the only way is
+[from source](building.md). The DMG and Homebrew below work once it is.
+
 **From a DMG.** Download `Presence-Capture-<version>.dmg` from
 [GitHub Releases](https://github.com/futurepitcher/presence-capture/releases),
 open it, and drag Presence Capture to Applications.
