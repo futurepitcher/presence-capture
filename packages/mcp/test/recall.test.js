@@ -40,7 +40,7 @@ test('recall: a session answer reflects a revocation that lands between computin
     };
   };
   const recall = createRecall({ store: racing, grantId });
-  const { session } = recall.call('now', {});
+  const { session } = recall.call('now', {}).answer;
   assert.ok(!session.capture_ids.includes(back), 'the session still listed a capture revoked before it was served');
   assert.ok(forgotten);
   assert.notEqual(session.id, `ses_${back}`);

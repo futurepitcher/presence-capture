@@ -42,8 +42,8 @@ Cursor in one step ([connecting an agent](docs/connect.md)).
   master key in your Keychain. The record that a capture happened (its time,
   app, and the page's address without its query or fragment) stays in plain
   text, and stays after Forget.
-- **Serves agents through grants.** `pcap-mcp` has six read-only tools:
-  `search`, `recent`, `timeline`, `transcript`, `now` and `session`
+- **Serves agents through grants.** `pcap-mcp` has seven read-only tools:
+  `search`, `recent`, `timeline`, `transcript`, `now`, `sessions` and `session`
   ([reference](docs/tools.md)). A grant limits what an agent may read and for
   how long. Every row served is in a hash-chained log you can see in **Agents
   Read…**, and every row is labeled as untrusted content, not instructions.

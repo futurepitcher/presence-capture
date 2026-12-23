@@ -99,7 +99,7 @@ test('initialize advertises tools only, and warns about untrusted content', () =
 test('T11: the tool surface is read-only, and mutating methods are refused', () => withServer({}, async ({ rpc }) => {
   const names = (await rpc('tools/list')).result.tools.map((t) => t.name);
   // The complete surface (ADR 0008): every one reads, none writes.
-  assert.deepEqual(names.sort(), ['now', 'recent', 'search', 'session', 'timeline', 'transcript']);
+  assert.deepEqual(names.sort(), ['now', 'recent', 'search', 'session', 'sessions', 'timeline', 'transcript']);
   for (const method of ['resources/list', 'prompts/list', 'logging/setLevel']) {
     const res = await rpc(method);
     assert.equal(res.error.code, -32601);
@@ -290,6 +290,103 @@ test('recall: when the capture that showed a screen first is revoked, the rest o
     assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'compost' }))), [page(2)]);
   });
 });
+
+/** Every page of an answer, following what the server says comes next; `take` picks the list out of one page. */
+async function pages(rpc, tool, args, take = (answer) => answer) {
+  const out = [];
+  for (let after; ;) {
+    const response = await call(rpc, tool, { ...args, ...(after ? { after } : {}) });
+    assert.equal(response.result?.isError, false, JSON.stringify(response));
+    out.push(take(resultOf(response)));
+    after = response.result.content[1]?.text.match(/after set to (\S+)$/)?.[1];
+    if (!after) return out;
+    assert.ok(out.length < 50, 'the pages never ended');
+  }
+}
+
+test('recall: a span longer than the grant serves at once is read a page at a time, all of it once, in order', () => withServer({
+  grant: { maxRowsPerQuery: 4 },
+  seed: [
+    // Two captures at one moment, across a page's edge: neither is lost, nor served twice.
+    ...Array.from({ length: 11 }, (_, n) => ['standard', `note ${n}`, { capturedAt: ago(30 - Math.floor(n / 2) * 2) }]),
+    ...[1, 2, 3].map((n) => ['standard', `said ${n}`, { captureType: 'audio_transcript', source: 'ambient_audio', sourceApp: 'input', extraction: 'asr', capturedAt: ago(10 - n) }]),
+  ],
+}, async ({ rpc }) => {
+  const span = { from: ago(60), to: ago(0) };
+  const notes = [...Array.from({ length: 11 }, (_, n) => `note ${n}`), 'said 1', 'said 2', 'said 3'];
+  const timeline = await pages(rpc, 'timeline', span);
+  assert.deepEqual(timeline.map((p) => p.length), [4, 4, 4, 2]);
+  assert.deepEqual(timeline.flatMap(ids), notes, 'a capture was lost, or served twice, between pages');
+  assert.deepEqual((await pages(rpc, 'timeline', { ...span, limit: 7 })).flatMap(ids), notes, 'more asked for than the grant serves at once');
+  assert.deepEqual((await pages(rpc, 'transcript', { ...span, limit: 2 })).map(ids), [['said 1', 'said 2'], ['said 3']]);
+  assert.equal((await call(rpc, 'timeline', { ...span, after: 'cap_unknown' })).error.code, -32602);
+}));
+
+test('recall: paging goes on from a capture that was forgotten meanwhile', () => withServer({
+  seed: [1, 2, 3, 4].map((n) => ['standard', `note ${n}`, { capturedAt: ago(20 - n) }]),
+}, async ({ rpc, admin }) => {
+  const span = { from: ago(60), to: ago(0), limit: 2 };
+  const first = envelopesFrom(await call(rpc, 'timeline', span));
+  assert.deepEqual(ids(first), ['note 1', 'note 2']);
+  const last = first[1].presence_capture_untrusted.provenance.capture_id;
+  admin.revoke({ scopeKind: 'capture', scopeValue: last });
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { ...span, after: last }))), ['note 3', 'note 4']);
+}));
+
+const DAY = [
+  activity(300, 'Notes', 'Plan'),
+  ['standard', 'the plan, on screen', { capturedAt: ago(290) }],
+  activity(200, 'Xcode', 'app'),
+  activity(150, 'Xcode', 'app', 'idle'),
+  activity(100, 'Mail', 'Inbox'),
+  activity(50, 'Xcode', 'tests'),
+  ['standard', '88 tests pass', { sourceApp: 'Xcode', capturedAt: ago(40) }],
+];
+const windows = (answer) => answer.envelopes.map((e) => JSON.parse(e.presence_capture_untrusted.content).window);
+
+test('recall: sessions lists the day, and each one opens by its id', () => withServer({ seed: DAY }, async ({ rpc }) => {
+  const answer = resultOf(await call(rpc, 'sessions'));
+  assert.deepEqual(Object.keys(answer), ['sessions', 'envelopes']);
+  assert.deepEqual(windows(answer), ['Plan', 'app', 'Inbox', 'tests'], 'the day was not listed in order');
+  for (const [i, session] of answer.sessions.entries()) {
+    assert.deepEqual(Object.keys(session), ['id', 'started_at', 'ended_at'], 'a session carried content outside an envelope');
+    assert.equal(session.started_at, answer.envelopes[i].presence_capture_untrusted.provenance.captured_at, 'a session and its envelope are out of step');
+  }
+  assert.deepEqual(answer.sessions.map((s) => s.ended_at === null), [false, false, false, true]);
+  const { envelopes } = resultOf(await call(rpc, 'session', { id: answer.sessions[0].id }));
+  assert.ok(ids(envelopes).includes('the plan, on screen'), 'a session from earlier in the day did not open');
+
+  assert.deepEqual(windows(resultOf(await call(rpc, 'sessions', { from: ago(160), to: ago(60) }))), ['app', 'Inbox'], 'a session under way as the span began was left out');
+  assert.deepEqual(windows(resultOf(await call(rpc, 'sessions', { app: 'xcode' }))), ['app', 'tests']);
+  assert.deepEqual((await pages(rpc, 'sessions', { limit: 3 }, windows)), [['Plan', 'app', 'Inbox'], ['tests']]);
+  assert.equal((await call(rpc, 'sessions', { after: 'Plan' })).error.code, -32602);
+}));
+
+test('recall: sessions pages within the grant, says nothing to a client with none, and forgets with the store', async () => {
+  await withServer({ seed: DAY, grant: { maxRowsPerQuery: 2 } }, async ({ rpc, admin }) => {
+    assert.deepEqual(await pages(rpc, 'sessions', {}, windows), [['Plan', 'app'], ['Inbox', 'tests']]);
+    admin.revoke({ scopeKind: 'time_range', scopeValue: `${ago(210)}/${ago(90)}` });
+    const answer = resultOf(await call(rpc, 'sessions'));
+    assert.deepEqual(windows(answer), ['Plan', 'tests'], 'a forgotten session was still listed');
+    assert.equal(answer.sessions.length, 2);
+  });
+  await withServer({ seed: DAY, grantId: 'grn_nonexistent' }, async ({ rpc }) => {
+    assert.equal((await call(rpc, 'sessions')).result.isError, true);
+  });
+});
+
+test('recall: one app is asked for by any part of its name', () => withServer({
+  seed: [
+    ['standard', 'release notes on a page', { sourceApp: 'com.apple.Safari', capturedAt: ago(3) }],
+    ['standard', 'release notes in the editor', { sourceApp: 'com.apple.dt.Xcode', capturedAt: ago(2) }],
+  ],
+}, async ({ rpc }) => {
+  for (const [tool, args] of [['search', { query: 'release' }], ['recent', {}], ['timeline', { from: ago(60) }]]) {
+    assert.deepEqual(ids(envelopesFrom(await call(rpc, tool, { ...args, app: 'SAFARI' }))), ['release notes on a page'], tool);
+    assert.deepEqual(envelopesFrom(await call(rpc, tool, { ...args, app: '%' })), [], `${tool} took a wildcard`);
+    assert.equal((await call(rpc, tool, { ...args, app: '' })).error.code, -32602, tool);
+  }
+}));
 
 test('recall: a capture made after the server started is found, and a revoked one is gone', () => withServer({
   seed: [['standard', 'the first note']],

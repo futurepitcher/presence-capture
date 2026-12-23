@@ -33,22 +33,32 @@ public final class Recall {
               capture_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, captured_at TEXT NOT NULL,
               capture_type TEXT NOT NULL, source TEXT, source_app TEXT, content TEXT, screen TEXT NOT NULL
             );
+            CREATE TABLE gone (capture_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, sequence INTEGER NOT NULL);
             CREATE INDEX doc_time ON doc (captured_at);
             CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
             """)
     }
 
+    /// A tool's answer, and where to go on from (as `after`) when there's more.
+    public struct Answer {
+        public var json: CanonicalJSON
+        public var next: String?
+
+        init(_ json: CanonicalJSON, next: String? = nil) { (self.json, self.next) = (json, next) }
+    }
+
     /// Runs a tool, after bringing memory up to date with the store.
-    public func call(_ name: String, _ args: [String: Any]) throws -> CanonicalJSON {
-        guard ["search", "recent", "timeline", "transcript", "now", "session"].contains(name) else { throw ToolError.unknown(name) }
+    public func call(_ name: String, _ args: [String: Any]) throws -> Answer {
+        guard ["search", "recent", "timeline", "transcript", "now", "session", "sessions"].contains(name) else { throw ToolError.unknown(name) }
         try refresh()
         switch name {
-        case "search": return .array(try search(args))
-        case "recent": return .array(try serve("recent", "recent", memory.ids("SELECT capture_id FROM doc ORDER BY sequence DESC LIMIT ?", try limit(args, 10))))
-        case "timeline": return .array(try timeline(args))
-        case "transcript": return .array(try transcript(args))
-        case "now": return try now()
-        default: return try session(args)
+        case "search": return Answer(.array(try search(args)))
+        case "recent": return Answer(.array(try recent(args)))
+        case "timeline": return try timeline(args)
+        case "transcript": return try transcript(args)
+        case "now": return Answer(try now())
+        case "session": return try session(args)
+        default: return try sessions(args)
         }
     }
 
@@ -82,6 +92,8 @@ public final class Recall {
         // past all of them, so none is taken for a change still to come.
         let (through, revoked) = try store.revoked(after: afterRevocation)
         for id in revoked {
+            // Where it was, never what: a reader paging through a day goes on from a capture forgotten since.
+            memory.run("INSERT OR IGNORE INTO gone SELECT capture_id, captured_at, sequence FROM doc WHERE capture_id = ?", id)
             memory.run("DELETE FROM doc WHERE capture_id = ?", id)
             memory.run("DELETE FROM words WHERE capture_id = ?", id)
         }
@@ -101,6 +113,17 @@ public final class Recall {
         try store.readCaptures(grantId: grantId, tool: tool, query: query, captureIds: ids)
     }
 
+    /// A page of captures, in order: `wanted` holds one more than was asked for when there's more.
+    /// `next` is the last capture served, when others follow it: past the limit asked for, or past the
+    /// grant's own cap.
+    private func page(_ tool: String, _ query: String, _ wanted: [String], _ max: Int) throws -> (served: [CanonicalJSON], next: String?) {
+        let served = try serve(tool, query, Array(wanted.prefix(max)))
+        guard let last = served.last.map(Self.id), let place = wanted.firstIndex(of: last) else { return (served, nil) }
+        return (served, place < wanted.count - 1 ? last : nil)
+    }
+
+    private static func id(_ envelope: CanonicalJSON) -> String { parts(envelope).provenance["capture_id"] as? String ?? "" }
+
     // MARK: Tools
 
     /// Keyword search, ranked by BM25: any word of the query, as many results as asked for. Of one
@@ -108,42 +131,55 @@ public final class Recall {
     private func search(_ args: [String: Any]) throws -> [CanonicalJSON] {
         guard let query = args["query"] as? String else { throw ToolError.invalid("query must be text") }
         let (from, to, max) = (try time(args, "from") ?? "0000-01-01T00:00:00.000Z", try time(args, "to") ?? "9999-12-31T23:59:59.999Z", try limit(args, 10))
+        let app = try app(args)
         let words = Self.words(query)
         guard !words.isEmpty else { return try serve("search", query, []) }
         let ids = memory.ids("""
             WITH hit AS MATERIALIZED (
               SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
               FROM words JOIN doc ON doc.capture_id = words.capture_id
-              WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ?
+              WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ? AND \(Self.inApp)
             ), best AS (
               SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
             )
             SELECT capture_id FROM best WHERE place = 1 ORDER BY score, sequence DESC LIMIT ?
-            """, words.map { "\"\($0)\"" }.joined(separator: " OR "), from, to, max)
+            """, words.map { "\"\($0)\"" }.joined(separator: " OR "), from, to, app, app, max)
         return try serve("search", query, ids)
     }
 
+    /// The newest captures first.
+    private func recent(_ args: [String: Any]) throws -> [CanonicalJSON] {
+        let app = try app(args)
+        return try serve("recent", "recent", memory.ids("SELECT capture_id FROM doc WHERE \(Self.inApp) ORDER BY sequence DESC LIMIT ?", app, app, try limit(args, 10)))
+    }
+
     /// Everything captured between two times (by default the last hour), in the order captured.
-    private func timeline(_ args: [String: Any]) throws -> [CanonicalJSON] {
+    private func timeline(_ args: [String: Any]) throws -> Answer {
         let (start, end) = try span(args)
-        let ids = memory.ids("SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? ORDER BY captured_at, sequence LIMIT ?",
-                             start, end, try limit(args, 100))
-        return try serve("timeline", "\(start)/\(end)", ids)
+        let (app, max, after) = (try app(args), try limit(args, 100), try after(args))
+        let wanted = memory.ids("""
+            SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) AND \(Self.inApp)
+            ORDER BY captured_at, sequence LIMIT ?
+            """, start, end, after.at, after.sequence, app, app, max + 1)
+        let (served, next) = try page("timeline", "\(start)/\(end)", wanted, max)
+        return Answer(.array(served), next: next)
     }
 
     /// What was said between two times, in order: from the microphone (input), this Mac (output), or both.
-    private func transcript(_ args: [String: Any]) throws -> [CanonicalJSON] {
+    private func transcript(_ args: [String: Any]) throws -> Answer {
         let device = args["device"].flatMap { $0 is NSNull ? nil : $0 }
         guard device == nil || ["input", "output"].contains(device as? String ?? "") else { throw ToolError.invalid("device must be input or output") }
         let (start, end) = try span(args)
         let which = device as? String
         // The microphone is ambient speech from it and dictation; this Mac is what it played.
         let filter = ["input": "AND (source_app = 'input' OR source = 'dictation')", "output": "AND source_app = 'output'"][which ?? ""] ?? ""
-        let ids = memory.ids("""
-            SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? \(filter)
+        let (max, after) = (try limit(args, 100), try after(args))
+        let wanted = memory.ids("""
+            SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) \(filter)
             ORDER BY captured_at, sequence LIMIT ?
-            """, start, end, try limit(args, 100))
-        return try serve("transcript", "\(start)/\(end)/\(which ?? "")", ids)
+            """, start, end, after.at, after.sequence, max + 1)
+        let (served, next) = try page("transcript", "\(start)/\(end)/\(which ?? "")", wanted, max)
+        return Answer(.array(served), next: next)
     }
 
     private static let never = "9999-12-31T23:59:59.999Z"
@@ -174,14 +210,48 @@ public final class Recall {
 
     /// One session, by id, and everything captured during it, in order: from its start up to, not
     /// including, the capture that ended it.
-    private func session(_ args: [String: Any]) throws -> CanonicalJSON {
+    private func session(_ args: [String: Any]) throws -> Answer {
         guard let id = args["id"] as? String else { throw ToolError.invalid("id must be a session id") }
-        let max = try limit(args, 100)
+        let (max, after) = (try limit(args, 100), try after(args))
         return try consistent {
-            guard let session = sessions().first(where: { $0.id == id }) else { return Self.result(nil, try serve("session", id, [])) }
-            let ids = memory.ids("SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at < ? ORDER BY captured_at, sequence LIMIT ?",
-                                 session.startedAt, session.endedAt ?? Self.never, max)
-            return Self.result(session, try serve("session", id, ids))
+            guard let session = sessions().first(where: { $0.id == id }) else { return Answer(Self.result(nil, try serve("session", id, []))) }
+            let wanted = memory.ids("""
+                SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at < ? AND (captured_at, sequence) > (?, ?)
+                ORDER BY captured_at, sequence LIMIT ?
+                """, session.startedAt, session.endedAt ?? Self.never, after.at, after.sequence, max + 1)
+            let (served, next) = try page("session", id, wanted, max)
+            return Answer(Self.result(session, served), next: next)
+        }
+    }
+
+    /// What a session's id is: this, then the id of the activity capture that began it (Sessions.swift).
+    private static let sessionId = "ses_"
+
+    /// The sessions under way between two times (by default the last day), oldest first: each one's id
+    /// and times, and in the same order the activity capture that began it, which says what it was.
+    private func sessions(_ args: [String: Any]) throws -> Answer {
+        let (start, end) = try span(args, hours: 24)
+        let (app, max) = (try app(args), try limit(args, 100))
+        var from = (at: "", sequence: 0)
+        if let after = args["after"], !(after is NSNull) {
+            guard let text = after as? String, text.hasPrefix(Self.sessionId) else { throw ToolError.invalid("after must be a session id") }
+            from = try position(String(text.dropFirst(Self.sessionId.count)))
+        }
+        return try consistent {
+            var wanted: [Sessions.Session] = []
+            for session in sessions() where session.startedAt <= end && session.startedAt >= from.at && (session.endedAt.map { $0 > start } ?? true) {
+                let began = memory.rows("SELECT sequence FROM doc WHERE capture_id = ? AND \(Self.inApp)",
+                                        String(session.id.dropFirst(Self.sessionId.count)), app, app).first?.first as? Int
+                guard let began, session.startedAt > from.at || began > from.sequence else { continue }
+                wanted.append(session)
+                if wanted.count > max { break }
+            }
+            let (served, next) = try page("sessions", "\(start)/\(end)", wanted.map { String($0.id.dropFirst(Self.sessionId.count)) }, max)
+            let began = Set(served.map { Self.sessionId + Self.id($0) })
+            let listed = wanted.filter { began.contains($0.id) }.map { session in
+                CanonicalJSON.object([("id", .string(session.id)), ("started_at", .string(session.startedAt)), ("ended_at", .optional(session.endedAt))])
+            }
+            return Answer(.object([("sessions", .array(listed)), ("envelopes", .array(served))]), next: next.map { Self.sessionId + $0 })
         }
     }
 
@@ -189,7 +259,7 @@ public final class Recall {
     /// between: a session is derived from several captures, and the store only re-checks the
     /// envelopes it serves. If anything was revoked meanwhile, memory is brought up to date and the
     /// answer computed again.
-    private func consistent(_ answer: () throws -> CanonicalJSON) throws -> CanonicalJSON {
+    private func consistent<T>(_ answer: () throws -> T) throws -> T {
         for _ in 0..<3 {
             let result = try answer()
             if try store.revoked(after: afterRevocation).through == afterRevocation { return result }
@@ -239,11 +309,38 @@ public final class Recall {
         return CaptureStore.iso(date)
     }
 
-    /// `from` and `to`, by default the hour up to now.
-    private func span(_ args: [String: Any]) throws -> (String, String) {
+    /// `from` and `to`, by default the hour (or as many as are given) up to now.
+    private func span(_ args: [String: Any], hours: Double = 1) throws -> (String, String) {
         let end = try time(args, "to") ?? CaptureStore.iso(Date())
-        let start = try time(args, "from") ?? CaptureStore.iso((CaptureStore.date(end) ?? Date()).addingTimeInterval(-3600))
+        let start = try time(args, "from") ?? CaptureStore.iso((CaptureStore.date(end) ?? Date()).addingTimeInterval(-3600 * hours))
         return (start, end)
+    }
+
+    /// Only an app whose name holds the letters given, in any case, when any are: bound twice. The app
+    /// is a bundle ID, so "safari" finds com.apple.Safari.
+    private static let inApp = "(? IS NULL OR instr(lower(COALESCE(source_app, '')), lower(?)) > 0)"
+
+    /// Part of an app's name to look for; nil for every app.
+    private func app(_ args: [String: Any]) throws -> String? {
+        guard let value = args["app"], !(value is NSNull) else { return nil }
+        guard let text = value as? String, !text.isEmpty else { throw ToolError.invalid("app must be text") }
+        return text
+    }
+
+    /// Where a page starts: just after the capture the last page ended with, or at the beginning.
+    private func after(_ args: [String: Any]) throws -> (at: String, sequence: Int) {
+        guard let value = args["after"], !(value is NSNull) else { return ("", 0) }
+        return try position(value as? String)
+    }
+
+    /// Where a capture this reader has read is, or was before it was revoked.
+    private func position(_ captureId: String?) throws -> (at: String, sequence: Int) {
+        guard let captureId, let row = memory.rows("""
+            SELECT captured_at, sequence FROM doc WHERE capture_id = ? UNION ALL SELECT captured_at, sequence FROM gone WHERE capture_id = ?
+            """, captureId, captureId).first, let at = row[0] as? String, let sequence = row[1] as? Int else {
+            throw ToolError.invalid("after must be the id of a capture this server has read")
+        }
+        return (at, sequence)
     }
 
     private func limit(_ args: [String: Any], _ fallback: Int) throws -> Int {

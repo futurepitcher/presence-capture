@@ -237,7 +237,7 @@ for the key, and Accessibility to type.
 | `CaptureCore` | What can be tested without a screen: Vision OCR, which window is in front, SpeechAnalyzer transcription, utterances |
 | `PresenceCapture` | The menu-bar app, its sensors and the Keychain |
 | `PcapDriver` | `pcap-driver`, the [conformance driver](../../docs/spec/DRIVER.md) over `CaptureStore` |
-| `CaptureRecall` | Recall ([ADR 0008](../../docs/adr/0008-recall-indexes-in-memory.md)): the reader's in-memory index and its six tools |
+| `CaptureRecall` | Recall ([ADR 0008](../../docs/adr/0008-recall-indexes-in-memory.md)): the reader's in-memory index and its seven tools |
 | `PcapMCP` | `pcap-mcp`, the native MCP server over `CaptureRecall` |
 | `CaptureConnect` | Connecting an agent: its grant, and `pcap-mcp` in its MCP config, shown and confirmed first. Shared by `pcap connect` and the menu |
 | `PcapCLI` | `pcap`, the command line |

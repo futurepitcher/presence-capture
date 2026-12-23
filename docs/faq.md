@@ -217,7 +217,7 @@ expires. Connect gives an agent standard captures of every type, for 30 days.
 `sensitive` and `excluded` captures need an explicit grant, and `sacred_mode`
 can't be granted at all.
 
-It can't change anything. The server has six read-only tools. The macOS server
+It can't change anything. The server has seven read-only tools. The macOS server
 opens the store under an SQLite rule that refuses every write except an egress
 record, and it listens on no socket. Every read is recorded in a hash-chained log,
 and **Agents Read…** shows counts from it. Detail: [tools.md](tools.md),

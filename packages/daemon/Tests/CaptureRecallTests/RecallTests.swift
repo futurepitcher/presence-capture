@@ -14,8 +14,8 @@ final class RecallTests: XCTestCase {
         var grant = NewGrant(clientId: "agent", expiresAt: Date().addingTimeInterval(3600))
         grant.maxRowsPerQuery = 100
         let recall = Recall(store: store, grantId: try store.issueGrant(grant))
-        XCTAssertEqual((try recall.call("search", ["query": "note", "limit": 75]).foundation as? [Any])?.count, 75)
-        XCTAssertEqual((try recall.call("search", ["query": "note"]).foundation as? [Any])?.count, 10, "the default limit")
+        XCTAssertEqual((try recall.call("search", ["query": "note", "limit": 75]).json.foundation as? [Any])?.count, 75)
+        XCTAssertEqual((try recall.call("search", ["query": "note"]).json.foundation as? [Any])?.count, 10, "the default limit")
     }
 
     /// What counts as one screen seen again: mostly the same words, whatever its clock says.

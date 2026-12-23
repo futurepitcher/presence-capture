@@ -2,7 +2,7 @@
 
 `pcap-mcp` is the server an agent starts to read what Presence Capture has
 captured. It's local and read-only. It speaks MCP over standard input and
-output, opens no network socket, and has six tools. Every read is made under a
+output, opens no network socket, and has seven tools. Every read is made under a
 **grant**, the permission you gave that agent, and every read is recorded in
 the [egress log](#grants-and-the-egress-log).
 
@@ -19,6 +19,7 @@ behavior is.
 | [`timeline`](#timeline) | What was captured between two times? |
 | [`transcript`](#transcript) | What was said between two times? |
 | [`now`](#now) | What is the person doing right now? |
+| [`sessions`](#sessions) | What did the person work on today, and when? |
 | [`session`](#session) | What happened during one stretch of work? |
 
 ## Running it
@@ -54,7 +55,11 @@ A successful call returns one text block holding JSON, with `isError` set to
 
 - `search`, `recent`, `timeline` and `transcript` return **an array of
   envelopes**. An empty array means nothing matched.
-- `now` and `session` return **an object** with `session` and `envelopes`.
+- `now` and `session` return **an object** with `session` and `envelopes`, and
+  `sessions` one with `sessions` and `envelopes`.
+
+When there's more than one call can serve, a second text block says so, and how
+to go on ([paging](#the-tools)). The answer is always the first block.
 
 ### The envelope
 
@@ -135,6 +140,18 @@ is now and `from` is an hour before `to`.
 returns. Your grant also caps it. A `limit` above the cap is lowered to the cap,
 not refused. Grants made by `pcap` and the app allow 100 captures a read.
 
+**`after`** is how a span longer than that is read, by `timeline`, `transcript`,
+`session` and `sessions`. When there's more, the answer's second block reads
+"There is more. For the next page, call timeline again with the same arguments
+and after set to cap_…". Do that until no second block comes. Nothing is served
+twice or skipped, captures that share a timestamp included, and a capture
+forgotten between two pages doesn't break the place. An `after` this server
+hasn't read is refused.
+
+**`app`** limits `search`, `recent`, `timeline` and `sessions` to one app, by any
+part of its name, in any case. The name is the bundle ID, so `safari` finds
+`com.apple.Safari`, and `xcode` finds `com.apple.dt.Xcode`.
+
 ### search
 
 Keyword search, best match first (BM25), over the text of every capture the
@@ -142,6 +159,7 @@ grant admits.
 
 - `query` (string, required): words to look for. Any one of them matches.
 - `from`, `to` (times, optional): limit the search to captures made in that span.
+- `app` (string, optional): one app only.
 - `limit` (integer, default 10).
 
 The query is split into words (letters and digits; punctuation is dropped). A
@@ -173,6 +191,7 @@ meaning, so search for the words the screen would have shown.
 
 The newest captures first, of every type the grant admits.
 
+- `app` (string, optional): one app only.
 - `limit` (integer, default 10).
 
 ```json
@@ -193,13 +212,12 @@ Everything captured between two times, oldest first.
 
 - `from` (time, default an hour before `to`).
 - `to` (time, default now).
+- `app` (string, optional): one app only.
+- `after` (string, optional): the `capture_id` to go on from.
 - `limit` (integer, default 100).
 
-If the span holds more than `limit` captures, you get the **earliest** ones.
-There's no cursor in 0.1. Calling again with `from` set to the last `captured_at`
-you received returns that capture again (`from` is inclusive), and it can't get
-past captures that share one timestamp (a transcript and its audio do). So ask
-for a narrower span, or a larger `limit`, rather than paging.
+If the span holds more than `limit` captures, you get the **earliest** ones, and
+are told how to ask for the next page.
 
 ```json
 { "name": "timeline", "arguments": { "from": "2026-10-14T09:00:00Z", "to": "2026-10-14T09:10:00Z" } }
@@ -226,12 +244,13 @@ captures only. Hearing needs macOS 26, so on an older Mac the answer is `[]`.
 - `device` (string, optional): `input` is the microphone, dictation included;
   `output` is what this Mac plays. Leave it out for both. Any other value is
   refused.
+- `after` (string, optional): the `capture_id` to go on from.
 - `limit` (integer, default 100).
 
 Each envelope's `source_app` says which side it came from: `input` or `output`
 for what was heard, or, for something dictated, the app it was typed into (its
 bundle ID, such as `com.apple.Notes`). As with `timeline`, a span with too many
-captures returns the earliest. The `input` side holds speech only once the
+captures returns the earliest, and says how to go on. The `input` side holds speech only once the
 person allows the microphone and turns on Hear the Microphone, or dictates with
 Remember What I Dictate on.
 
@@ -292,11 +311,48 @@ screen text to return.
 }
 ```
 
+### sessions
+
+What the person worked on between two times, oldest first. For a question about a
+day ("what did I do this morning?"), start here: it's far smaller than the
+timeline, and `session` opens any part of it.
+
+- `from` (time, default 24 hours before `to`).
+- `to` (time, default now). Sessions under way at either end are included.
+- `app` (string, optional): one app only.
+- `after` (string, optional): the id of the session to go on from.
+- `limit` (integer, default 100).
+
+It returns an object. `sessions` holds each session's `id`, `started_at` and
+`ended_at` (`null` while it goes on). `envelopes` holds, in the same order, the
+`activity` capture that began each one, which names its app and window. Time idle
+or locked is the gap between sessions. An excluded app's session is listed with
+its times, and its envelope says only that it was excluded.
+
+```json
+{ "name": "sessions", "arguments": { "from": "2026-10-14T16:00:00Z" } }
+```
+
+```json
+{
+  "sessions": [
+    { "id": "ses_cap_9c75cba2-8fa1-4e35-8405-ff0984412cb2", "started_at": "2026-10-14T16:02:10.000Z", "ended_at": "2026-10-14T16:40:00.000Z" }
+  ],
+  "envelopes": [
+    { "presence_capture_untrusted": { "envelope_version": "1",
+        "provenance": { "captured_at": "2026-10-14T16:02:10.000Z", "capture_type": "activity" },
+        "content": "{\"app\":\"Xcode\",\"state\":\"active\",\"window\":\"Recall.swift\"}" } }
+  ]
+}
+```
+
 ### session
 
 One session, and everything captured during it, oldest first.
 
-- `id` (string, required): a session id from `now`. It starts with `ses_`.
+- `id` (string, required): a session id from `sessions` or `now`. It starts with
+  `ses_`.
+- `after` (string, optional): the `capture_id` to go on from.
 - `limit` (integer, default 100).
 
 The envelopes run from the session's start up to, but not including, the
@@ -374,6 +430,8 @@ JSON-RPC `error`.
 | `from` or `to` isn't a valid time | error `-32602` | `from must be an ISO 8601 time` (or `to`) |
 | `limit` isn't a whole number of 1 or more | error `-32602` | `limit must be a whole number, 1 or more` |
 | `device` isn't `input` or `output` | error `-32602` | `device must be input or output` |
+| `app` isn't text, or is empty | error `-32602` | `app must be text` |
+| `after` isn't a capture this server has read | error `-32602` | `after must be the id of a capture this server has read` (for `sessions`, `after must be a session id` when it isn't one) |
 | `id` isn't text | error `-32602` | `id must be a session id` |
 | The tool doesn't exist (`egress_log`, say) | error `-32603` | `unknown tool: egress_log` |
 | A method the server doesn't serve | error `-32601` | `resources/list is not served: this server is tools-only`, or `method not found: <method>` |

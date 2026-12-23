@@ -16,6 +16,9 @@ import { sessionsOf } from '@presence-capture/schema';
 
 const HOUR = 3_600_000;
 
+/** What a session's id is: this, then the id of the activity capture that began it (sessions.js). */
+const SESSION_ID = 'ses_';
+
 /** How much of two screens' words must be the same for them to be one screen seen twice. */
 const SAME_SCREEN = 0.8;
 /** How many different screens of an app are remembered, to tell a new one from one of them. */
@@ -56,6 +59,13 @@ function timeArg(value, name, fallback) {
   return date.toISOString();
 }
 
+/** Part of an app's name to look for; null for every app. */
+function appArg(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string' || value === '') throw new RangeError('app must be text');
+  return value;
+}
+
 function limitArg(value, fallback) {
   if (value == null) return fallback;
   if (!Number.isInteger(value) || value < 1) throw new RangeError('limit must be a whole number, 1 or more');
@@ -84,6 +94,7 @@ export function createRecall({ store, grantId }) {
       capture_id TEXT PRIMARY KEY, sequence INTEGER NOT NULL, captured_at TEXT NOT NULL,
       capture_type TEXT NOT NULL, source TEXT, source_app TEXT, content TEXT, screen TEXT NOT NULL
     );
+    CREATE TABLE gone (capture_id TEXT PRIMARY KEY, captured_at TEXT NOT NULL, sequence INTEGER NOT NULL);
     CREATE INDEX doc_time ON doc (captured_at);
     CREATE VIRTUAL TABLE words USING fts5(capture_id UNINDEXED, content);
   `);
@@ -149,6 +160,8 @@ export function createRecall({ store, grantId }) {
       throw err;
     }
     for (const { capture_id: id } of revoked) {
+      // Where it was, never what: a reader paging through a day goes on from a capture forgotten since.
+      memory.prepare('INSERT OR IGNORE INTO gone SELECT capture_id, captured_at, sequence FROM doc WHERE capture_id = ?').run(id);
       memory.prepare('DELETE FROM doc WHERE capture_id = ?').run(id);
       memory.prepare('DELETE FROM words WHERE capture_id = ?').run(id);
     }
@@ -172,6 +185,31 @@ export function createRecall({ store, grantId }) {
     store.db.prepare('SELECT 1 FROM revocation WHERE sequence > ? LIMIT 1').get(afterRevocation) !== undefined;
   const ids = (rows) => rows.map((r) => r.capture_id);
 
+  /** Only an app whose name holds these letters, in any case. The app is a bundle ID, so "safari" finds com.apple.Safari. */
+  const inApp = (app) => (app === null ? { clause: '', params: [] } : { clause: "AND instr(lower(COALESCE(source_app, '')), lower(?)) > 0", params: [app] });
+
+  /** Where a page starts: just after the capture the last page ended with, or at the beginning. */
+  function afterArg(value) {
+    if (value == null) return ['', 0];
+    const at = typeof value !== 'string' ? undefined : memory.prepare(`
+      SELECT captured_at, sequence FROM doc WHERE capture_id = ? UNION ALL SELECT captured_at, sequence FROM gone WHERE capture_id = ?
+    `).get(value, value);
+    if (!at) throw new RangeError('after must be the id of a capture this server has read');
+    return [at.captured_at, at.sequence];
+  }
+
+  /**
+   * A page of captures, in order: `rows` holds one more than was asked for
+   * when there's more. `next` is the last capture served, when others follow
+   * it: past the limit asked for, or past the grant's own cap.
+   */
+  function page(tool, query, rows, max) {
+    const wanted = ids(rows);
+    const served = serve(tool, query, wanted.slice(0, max));
+    const last = served.at(-1)?.presence_capture_untrusted.provenance.capture_id;
+    return { served, next: last !== undefined && wanted.indexOf(last) < wanted.length - 1 ? last : null };
+  }
+
   function sessions() {
     const activity = memory.prepare("SELECT capture_id, captured_at, content FROM doc WHERE capture_type = 'activity' ORDER BY captured_at, sequence")
       .all()
@@ -189,50 +227,60 @@ export function createRecall({ store, grantId }) {
 
   const tools = {
     /** Keyword search, ranked by BM25: any word of the query. Of one screen captured many times, the best match alone. */
-    search({ query, from, to, limit } = {}) {
+    search({ query, from, to, app, limit } = {}) {
       if (typeof query !== 'string') throw new RangeError('query must be text');
       const words = query.match(/[\p{L}\p{N}]+/gu) ?? [];
-      if (words.length === 0) return serve('search', query, []);
+      const only = inApp(appArg(app));
+      if (words.length === 0) return { answer: serve('search', query, []) };
       const match = words.map((w) => `"${w}"`).join(' OR ');
       const rows = memory.prepare(`
         WITH hit AS MATERIALIZED (
           SELECT words.capture_id, bm25(words) AS score, doc.sequence, doc.screen
           FROM words JOIN doc ON doc.capture_id = words.capture_id
-          WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ?
+          WHERE words MATCH ? AND doc.captured_at >= ? AND doc.captured_at <= ? ${only.clause}
         ), best AS (
           SELECT capture_id, score, sequence, ROW_NUMBER() OVER (PARTITION BY screen ORDER BY score, sequence DESC) AS place FROM hit
         )
         SELECT capture_id FROM best WHERE place = 1 ORDER BY score, sequence DESC LIMIT ?
-      `).all(match, timeArg(from, 'from', '0000-01-01T00:00:00.000Z'), timeArg(to, 'to', '9999-12-31T23:59:59.999Z'), limitArg(limit, 10));
-      return serve('search', query, ids(rows));
+      `).all(match, timeArg(from, 'from', '0000-01-01T00:00:00.000Z'), timeArg(to, 'to', '9999-12-31T23:59:59.999Z'), ...only.params, limitArg(limit, 10));
+      return { answer: serve('search', query, ids(rows)) };
     },
 
     /** The newest captures first. */
-    recent({ limit } = {}) {
-      return serve('recent', 'recent', ids(memory.prepare('SELECT capture_id FROM doc ORDER BY sequence DESC LIMIT ?').all(limitArg(limit, 10))));
+    recent({ app, limit } = {}) {
+      const only = inApp(appArg(app));
+      const rows = memory.prepare(`SELECT capture_id FROM doc WHERE 1 ${only.clause} ORDER BY sequence DESC LIMIT ?`).all(...only.params, limitArg(limit, 10));
+      return { answer: serve('recent', 'recent', ids(rows)) };
     },
 
     /** Everything captured between two times, in the order captured. */
-    timeline({ from, to, limit } = {}) {
+    timeline({ from, to, app, after, limit } = {}) {
       const end = timeArg(to, 'to', new Date().toISOString());
       const start = timeArg(from, 'from', new Date(Date.parse(end) - HOUR).toISOString());
-      const rows = memory.prepare('SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? ORDER BY captured_at, sequence LIMIT ?')
-        .all(start, end, limitArg(limit, 100));
-      return serve('timeline', `${start}/${end}`, ids(rows));
+      const only = inApp(appArg(app));
+      const max = limitArg(limit, 100);
+      const rows = memory.prepare(`
+        SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${only.clause}
+        ORDER BY captured_at, sequence LIMIT ?
+      `).all(start, end, ...afterArg(after), ...only.params, max + 1);
+      const { served, next } = page('timeline', `${start}/${end}`, rows, max);
+      return { answer: served, next };
     },
 
     /** What was said between two times, in order: from the microphone (input), this Mac (output), or both. */
-    transcript({ from, to, device, limit } = {}) {
+    transcript({ from, to, device, after, limit } = {}) {
       if (device != null && device !== 'input' && device !== 'output') throw new RangeError('device must be input or output');
       const end = timeArg(to, 'to', new Date().toISOString());
       const start = timeArg(from, 'from', new Date(Date.parse(end) - HOUR).toISOString());
       // The microphone is ambient speech from it and dictation; this Mac is what it played.
       const which = { input: "AND (source_app = 'input' OR source = 'dictation')", output: "AND source_app = 'output'" }[device] ?? '';
+      const max = limitArg(limit, 100);
       const rows = memory.prepare(`
-        SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? ${which}
+        SELECT capture_id FROM doc WHERE capture_type = 'audio_transcript' AND captured_at >= ? AND captured_at <= ? AND (captured_at, sequence) > (?, ?) ${which}
         ORDER BY captured_at, sequence LIMIT ?
-      `).all(start, end, limitArg(limit, 100));
-      return serve('transcript', `${start}/${end}/${device ?? ''}`, ids(rows));
+      `).all(start, end, ...afterArg(after), max + 1);
+      const { served, next } = page('transcript', `${start}/${end}/${device ?? ''}`, rows, max);
+      return { answer: served, next };
     },
 
     /**
@@ -256,7 +304,7 @@ export function createRecall({ store, grantId }) {
         `).all(new Date(Date.now() - 5 * 60_000).toISOString());
         // With no session yet (only idle or locked time so far), the latest activity still says so.
         const wanted = [...new Set([session?.capture_ids.at(-1), latest?.capture_id, screen?.capture_id, ...said.map((r) => r.capture_id)].filter(Boolean))];
-        return { session, envelopes: serve('now', 'now', wanted) };
+        return { answer: { session, envelopes: serve('now', 'now', wanted) } };
       });
     },
 
@@ -264,15 +312,50 @@ export function createRecall({ store, grantId }) {
      * One session, by id, and everything captured during it, in order: from
      * its start up to, not including, the capture that ended it.
      */
-    session({ id, limit } = {}) {
+    session({ id, after, limit } = {}) {
       if (typeof id !== 'string') throw new RangeError('id must be a session id');
       const max = limitArg(limit, 100);
+      const start = afterArg(after);
       return consistent(() => {
         const session = sessions().find((s) => s.id === id) ?? null;
-        if (!session) return { session: null, envelopes: serve('session', id, []) };
-        const rows = memory.prepare('SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at < ? ORDER BY captured_at, sequence LIMIT ?')
-          .all(session.started_at, session.ended_at ?? '9999-12-31T23:59:59.999Z', max);
-        return { session, envelopes: serve('session', id, ids(rows)) };
+        if (!session) return { answer: { session: null, envelopes: serve('session', id, []) } };
+        const rows = memory.prepare(`
+          SELECT capture_id FROM doc WHERE captured_at >= ? AND captured_at < ? AND (captured_at, sequence) > (?, ?)
+          ORDER BY captured_at, sequence LIMIT ?
+        `).all(session.started_at, session.ended_at ?? '9999-12-31T23:59:59.999Z', ...start, max + 1);
+        const { served, next } = page('session', id, rows, max);
+        return { answer: { session, envelopes: served }, next };
+      });
+    },
+
+    /**
+     * The sessions under way between two times (by default the last day),
+     * oldest first: each one's id and times, and in the same order the
+     * activity capture that began it, which says what it was.
+     */
+    sessions({ from, to, app, after, limit } = {}) {
+      const end = timeArg(to, 'to', new Date().toISOString());
+      const start = timeArg(from, 'from', new Date(Date.parse(end) - 24 * HOUR).toISOString());
+      const max = limitArg(limit, 100);
+      const only = inApp(appArg(app));
+      if (after != null && (typeof after !== 'string' || !after.startsWith(SESSION_ID))) throw new RangeError('after must be a session id');
+      const [afterAt, afterSequence] = afterArg(after?.slice(SESSION_ID.length));
+      return consistent(() => {
+        const first = memory.prepare(`SELECT sequence FROM doc WHERE capture_id = ? ${only.clause}`);
+        const wanted = sessions().filter((s) => {
+          if (s.started_at > end || (s.ended_at !== null && s.ended_at <= start) || s.started_at < afterAt) return false;
+          const began = first.get(s.id.slice(SESSION_ID.length), ...only.params);
+          return began !== undefined && (s.started_at > afterAt || began.sequence > afterSequence);
+        }).slice(0, max + 1);
+        const { served, next } = page('sessions', `${start}/${end}`, wanted.map((s) => ({ capture_id: s.id.slice(SESSION_ID.length) })), max);
+        const began = new Set(served.map((e) => SESSION_ID + e.presence_capture_untrusted.provenance.capture_id));
+        return {
+          answer: {
+            sessions: wanted.filter((s) => began.has(s.id)).map(({ id, started_at, ended_at }) => ({ id, started_at, ended_at })),
+            envelopes: served,
+          },
+          next: next && SESSION_ID + next,
+        };
       });
     },
   };
@@ -295,13 +378,17 @@ export function createRecall({ store, grantId }) {
   }
 
   return {
-    /** Runs a tool, after bringing memory up to date with the store. */
+    /**
+     * Runs a tool, after bringing memory up to date with the store. Its
+     * answer, and `next`: where to go on from (as `after`) when there's more.
+     */
     call(name, args) {
-      // Its own six, and nothing an object inherits (`constructor`, `toString`).
+      // Its own, and nothing an object inherits (`constructor`, `toString`).
       if (typeof name !== 'string' || !Object.hasOwn(tools, name)) throw new Error(`unknown tool: ${name}`);
       const tool = tools[name];
       refresh();
-      return tool(args ?? {});
+      const { answer, next = null } = tool(args ?? {});
+      return { answer, next };
     },
     close: () => memory.close(),
   };
