@@ -58,3 +58,8 @@ test('the summary that may leave holds no title, address or word from the screen
   const r = make([{ at: '09:00', ...NOTES, window: 'Harbor Bakery MARKTITLE', doc: 'plan', do: [{ edit: 'Ovens', to: 'MARKWORDS ovens' }] }, { at: '09:10', ...SAFARI, window: 'MARKPAGE', url: 'https://markaddress.example/x', text: ['MARKTEXT'] }, { at: '09:15', locked: true }], PLAN, MAP);
   const s = JSON.stringify(summary(r)); assert.ok(!/MARK|markaddress/.test(s)); assert.ok(s.includes('Harbor Bakery')); assert.ok(!('words' in publish(r).items[0]));
 });
+test('a title made to be slow to read is not', () => {
+  const r = Date.now(); const acts = (w) => make([{ at: '09:00', ...NOTES, window: w, text: ['Words'] }, { at: '09:10', locked: true }]);
+  acts(`Plan${' '.repeat(200_000)}x`); acts(`Plan${'- '.repeat(100_000)}x`);
+  assert.ok(Date.now() - r < 1000); assert.equal(acts('Plan   v2 - Edited').items[0].title, 'Plan v2');
+});

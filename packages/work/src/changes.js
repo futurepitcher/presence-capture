@@ -15,6 +15,9 @@ const ALIKE = 0.45;
 const TYPING_MS = 15_000;
 /** A line that has shown this many different values with the same shape is a clock or a counter. */
 const VOLATILE = 4;
+/** A screen shows a few hundred lines at most. Past these, text is not a screen anyone read, and lining it up is slow. */
+const VIEW_LINES = 500;
+const KNOWN_LINES = 10_000;
 
 const tidy = (s) => s.replace(/\s+/g, ' ').trim();
 export const linesOf = (text) => String(text ?? '').split(/\r?\n/).map(tidy).filter(Boolean);
@@ -70,7 +73,8 @@ export class DocumentTrail {
 
   /** @param {{at: string, text: string, id: string, ocr?: boolean}} view  one capture of this document */
   look({ at, text, id, ocr = false }) {
-    const all = linesOf(text);
+    if (this.known.length > KNOWN_LINES) this.known.splice(0, this.known.length - KNOWN_LINES);
+    const all = linesOf(text).slice(0, VIEW_LINES);
     for (const l of all) {
       if (!/\d/.test(l)) continue;
       const s = shape(l);

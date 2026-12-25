@@ -38,3 +38,8 @@ test('letters OCR swaps are no change, a digit is', () => {
 });
 test('two changes to one line, an hour apart, are two', () => assert.deepEqual(
   trail([DOC, w([3, 'Ovens cost 19,000 in all.']), w([3, 'Ovens cost 22,000 in all.'])], { step: 3600_000 }).map((c) => c[2]), ['Ovens cost 19,000 in all.', 'Ovens cost 22,000 in all.']));
+test('text made to be slow to line up is not', () => {
+  const big = (k) => Array.from({ length: 30_000 }, (_, i) => `Word${i * k} of a very long page`), t = Date.now();
+  trail([big(1), big(3), big(7), big(1)]);
+  assert.ok(Date.now() - t < 5000);
+});

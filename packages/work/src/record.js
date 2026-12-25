@@ -31,8 +31,9 @@ const parse = (row) => {
 };
 const siteOf = (url) => /^https?:\/\/([^/?#:]+)/i.exec(url ?? '')?.[1]?.toLowerCase() ?? null;
 const cleanTitle = (t, app) => {
-  let s = String(t ?? '').replace(/^\(\d+\)\s*/, '').replace(/^[•●*]\s*/, '').replace(/\s*[-–—]\s*(?:Edited|Saved|Locked)$/i, '').trim();
-  for (const x of [app, 'Google Docs', 'Google Sheets', 'Google Slides', 'Notion', 'Safari', 'Google Chrome', 'Figma'].filter(Boolean)) if (s.toLowerCase().endsWith(x.toLowerCase())) s = s.slice(0, -x.length).replace(/\s*[-–—|·]\s*$/, '');
+  // Anyone can write a page's title, so it's cut short, and single spaces keep the patterns below quick.
+  let s = String(t ?? '').slice(0, 1000).replace(/\s+/g, ' ').trim().replace(/^\(\d+\) ?/, '').replace(/^[•●*] ?/, '').replace(/ ?[-–—] ?(?:Edited|Saved|Locked)$/i, '').trim();
+  for (const x of [app, 'Google Docs', 'Google Sheets', 'Google Slides', 'Notion', 'Safari', 'Google Chrome', 'Figma'].filter(Boolean)) if (s.toLowerCase().endsWith(x.toLowerCase())) s = s.slice(0, -x.length).replace(/ ?[-–—|·] ?$/, '');
   return s.trim() || null;
 };
 const minutes = (ms) => Math.round(ms / 6000) / 10;
