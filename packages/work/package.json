@@ -1,0 +1,16 @@
+{
+  "name": "@presence-capture/work",
+  "version": "0.1.0-draft",
+  "description": "What changed, what was read and what it belongs to, worked out from captures and never stored",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": { ".": "./src/index.js" },
+  "bin": { "presence-capture-work": "./bin/work.js" },
+  "files": ["src", "bin", "FORMAT.md"],
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
