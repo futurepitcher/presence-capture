@@ -1,5 +1,5 @@
 import test from 'node:test'; import assert from 'node:assert/strict';
-import { play } from './play.js'; import { workRecord, publish, summary } from '../src/record.js'; import { connect } from '../src/links.js';
+import { play } from './play.js'; import { workRecord, publish, summary } from '../src/record.js'; import { connect } from '../src/links.js'; import { answer, readRequest } from '../src/request.js';
 const rows = (obs) => obs.map((o, i) => ({ presence_capture_untrusted: { provenance: { capture_id: `cap_${i}`, sequence: i, captured_at: o.at, source_app: o.kind === 'audio' ? o.device : o.bundle, source_url: o.url ?? null, capture_type: { screen: 'screen_text', activity: 'activity', audio: 'audio_transcript' }[o.kind], extraction: o.extraction }, content: o.kind === 'activity' ? JSON.stringify({ app: o.app, window: o.window, state: o.state }) : o.text ?? o.transcript } }));
 const NOTES = { app: 'Pages', bundle: 'com.apple.iWork.Pages' }, SAFARI = { app: 'Safari', bundle: 'com.apple.Safari' };
 const person = (acts, docs = {}) => ({ zone: 'Z', docs, days: [{ date: '2026-09-15', acts }] });
@@ -31,9 +31,22 @@ test('time away and asleep is not time on a document', () => {
   const r = make([{ at: '09:00', ...NOTES, window: 'Plan', doc: 'plan' }, { at: '09:10', idle: true, ...NOTES, window: 'Plan' }, { at: '10:00', ...NOTES, window: 'Plan', doc: 'plan' }, { at: '10:05', locked: true }], PLAN);
   assert.equal(r.items[0].minutes, 15); assert.equal(r.items[0].stretches.length, 2);
 });
-test('mail and messages: minutes, and not a word', () => {
-  const r = make([{ at: '09:00', app: 'Mail', bundle: 'com.apple.mail', window: 'Re: SECRETSUBJECT', text: ['SECRETBODY'] }, { at: '09:04', ...SAFARI, window: 'Inbox SECRETTITLE', url: 'https://mail.google.com/mail/u/0', text: ['SECRETWEB'] }, { at: '09:06', locked: true }]);
-  assert.deepEqual(r.items.map((i) => [i.kind, i.minutes]), [['private', 4], ['private', 2]]); assert.ok(!JSON.stringify(r).includes('SECRET'));
+const END = { at: '11:00', locked: true };
+const AWAY = (at) => ({ at, locked: true }), MAIL = { app: 'Mail', bundle: 'com.apple.mail' }, CHAT = { app: 'WhatsApp', bundle: 'net.whatsapp.WhatsApp', window: 'WhatsApp' };
+test('mail and messages are tagged like the rest, and not a word of them is handed over', () => {
+  const r = make([{ at: '09:00', ...MAIL, window: 'Re: SECRETSUBJECT ovens', text: ['From: SECRETNAME <a@secret.example>', 'The rent and the lease for the bakery are SECRETBODY'] }, { at: '09:04', ...SAFARI, window: 'Re: SECRETTITLE', url: 'https://mail.google.com/mail/u/0', text: ['SECRETWEB marathon training plan', 'A long run on Sunday'] }, AWAY('09:06')], {}, MAP);
+  assert.deepEqual(r.items.map((i) => [i.kind, i.app, i.minutes, i.title, i.address]), [['mail', 'Mail', 4, null, null], ['mail', 'Safari', 2, null, null]]);
+  assert.deepEqual(r.items.map((i) => guessed(i, 'project')), [['p-harbor'], ['p-run']]);
+  const out = JSON.stringify(publish(r)); assert.ok(!/secret/i.test(out)); assert.ok(publish(r).items.every((i) => i.links.every((l) => !l.evidence?.words))); assert.ok(!/secret/i.test(JSON.stringify(summary(r))));
+});
+test('one chat window beside the same list is one item a chat, and the list tags none of them', () => {
+  const list = ['Chats', 'Nell  see you at the bakery lease', 'Run club  long run Sunday', 'Mum  call me'], one = [...list, 'Ovens', 'Can we go to 21,500?', 'If the baker agrees', 'She does'], two = [...list, 'Club', 'Marathon training moves to eight', 'Bring water this time', 'And a hat'];
+  const r = make([{ at: '09:00', ...CHAT, text: one }, { at: '09:02', ...CHAT, text: two }, { at: '09:04', ...CHAT, text: [...one, 'Then yes'] }, AWAY('09:06')], {}, MAP);
+  assert.deepEqual(r.items.map((i) => [i.minutes, guessed(i, 'project')]), [[4, ['p-harbor']], [2, ['p-run']]]);
+});
+test('password apps and calls: minutes, and nothing else', () => {
+  const r = make([{ at: '09:00', app: '1Password', bundle: 'com.1password.1password', window: 'SECRETVAULT', text: ['SECRET Harbor Bakery'] }, { at: '09:03', ...NOTES, window: 'Harbor Bakery plan', doc: 'plan' }, END], PLAN, MAP);
+  assert.deepEqual([r.items[0].kind, r.items[0].minutes, r.items[0].links], ['private', 3, []]); assert.ok(!JSON.stringify(r).includes('SECRET'));
 });
 test('a project in the title brings its goal, space and domain, and the task its change is about', () => {
   const r = make([{ at: '09:00', ...NOTES, window: 'Harbor Bakery plan', doc: 'plan', do: [{ edit: 'Ovens', to: 'Oven costs are 21,500 in all.' }] }, { at: '09:10', locked: true }], PLAN, MAP);
@@ -46,12 +59,11 @@ test('shared words are a guess, and marked as one', () => {
   assert.deepEqual(sure(r.items[0]), []); assert.equal(r.items[0].links.find((l) => l.id === 'p-run').by, 'words'); assert.ok(r.items[0].links.every((l) => l.state === 'guess'));
 });
 const PAGE = (at, window, url, ...text) => ({ at, ...SAFARI, window, url, text }), FILE = (at, name, path, ...text) => ({ at, app: 'TextEdit', bundle: 'com.apple.TextEdit', window: name, url: `file:///Users/[USER]/${path}`, text });
-const END = { at: '11:00', locked: true };
 test('a word said once in passing tags nothing', () => assert.deepEqual(make([PAGE('09:00', 'Why seals bask', 'https://sea.example/seals', 'They rest near the lease of a rock.'), END], {}, MAP).items[0].links, []));
 test('a word of a place in the title is enough for a guess', () => assert.deepEqual(guessed(make([PAGE('09:00', 'Harbor seals of the north', 'https://sea.example/seals', 'Seals rest on rocks.'), END], {}, MAP).items[0], 'project'), ['p-harbor']));
 test('no place, but words for a part of life: its domain, as a guess', () => assert.deepEqual(guessed(make([PAGE('09:00', 'When knee pain needs a doctor', 'https://well.example/a', 'See a clinic if it swells.'), END], {}, MAP).items[0]), ['d-health']));
 test('what is kept beside something known is guessed to be the same, one thing at most of a kind', () => {
-  const r = make([FILE('09:00', 'Harbor Bakery offer.txt', 'Documents/Client K/Harbor Bakery offer.txt', 'Dear all'), FILE('09:10', 'v2 final.txt', 'Documents/Client K/sent/v2 final.txt', 'See attached'), FILE('09:20', 'v2 final.txt', 'Downloads/v2 final.txt', 'See attached'), END], {}, MAP);
+  const r = make([FILE('09:00', 'Harbor Bakery offer.txt', 'Documents/Client K/Harbor Bakery offer.txt', 'Dear all'), AWAY('09:05'), FILE('09:40', 'v2 final.txt', 'Documents/Client K/sent/v2 final.txt', 'See attached'), AWAY('09:45'), FILE('10:20', 'v2 final.txt', 'Downloads/v2 final.txt', 'See attached'), END], {}, MAP);
   const [offer, inside, loose] = r.items; assert.deepEqual(sure(offer, 'project'), ['p-harbor']);
   assert.deepEqual(guessed(inside, 'project'), ['p-harbor']); assert.equal(inside.links.find((l) => l.id === 'p-harbor').by, 'beside'); assert.deepEqual(loose.links, []); // Downloads holds everything
 });
@@ -88,4 +100,33 @@ test('a title made to be slow to read is not', () => {
   const r = Date.now(); const acts = (w) => make([{ at: '09:00', ...NOTES, window: w, text: ['Words'] }, { at: '09:10', locked: true }]);
   acts(`Plan${' '.repeat(200_000)}x`); acts(`Plan${'- '.repeat(100_000)}x`);
   assert.ok(Date.now() - r < 1000); assert.equal(acts('Plan   v2 - Edited').items[0].title, 'Plan v2');
+});
+const CALC = (at) => ({ at, ...NOTES, window: 'Untitled 7', text: ['412 x 18', '7,416'] }), BAKE = (at) => ({ at, ...NOTES, window: 'Harbor Bakery plan', doc: 'plan' });
+test('a thing with no word to go on is guessed from what was open around it, and says so', () => {
+  const [, calc] = make([BAKE('09:00'), CALC('09:10'), BAKE('09:12'), AWAY('09:20')], PLAN, MAP).items;
+  const l = calc.links.find((x) => x.id === 'p-harbor'); assert.deepEqual([l.state, l.by, l.why], ['guess', 'around', 'you opened it while working on it']); assert.ok(calc.links.some((x) => x.id === 'g-open'));
+});
+test('nothing near in time says nothing', () => assert.deepEqual(make([BAKE('09:00'), AWAY('09:10'), CALC('10:00'), AWAY('10:05')], PLAN, MAP).items[1].links, []));
+test('an interruption keeps what its own words say', () => {
+  const [, run] = make([BAKE('09:00'), PAGE('09:10', 'Training for a long run', 'https://run.example/a', 'A long run each week is the heart of marathon training.'), BAKE('09:12'), AWAY('09:20')], PLAN, MAP).items;
+  assert.deepEqual(guessed(run, 'project'), ['p-run']);
+});
+test('what is around a thing changes nothing that is sure, and a no holds', () => {
+  const acts = [BAKE('09:00'), CALC('09:10'), BAKE('09:12'), AWAY('09:20')], [plan, calc] = make(acts, PLAN, MAP).items; assert.deepEqual(sure(plan, 'project'), ['p-harbor']);
+  const [, after] = make(acts, PLAN, MAP, { hands: { [calc.id]: { no: ['p-harbor'] } } }).items; assert.ok(!after.links.some((l) => l.id === 'p-harbor'));
+});
+test('a code that lets someone in, and a bare list of mail, stay private', () => {
+  const r = make([{ at: '09:00', ...MAIL, window: 'Welcome back', text: ['From: Oven Club <x@oven.example>', 'Your sign-in code is 482913', 'Harbor Bakery'] }, { at: '09:02', ...MAIL, window: 'Inbox - iCloud (4 messages)', text: ['SECRETNAME  Harbor Bakery lease', 'SECRETTWO  Ovens'] }, AWAY('09:04')], {}, MAP);
+  assert.deepEqual(r.items.map((i) => [i.kind, i.minutes, i.links]), [['private', 4, []]]); assert.ok(!/482913|SECRET|Oven/.test(JSON.stringify(r)));
+});
+test('an app that asks for mail gets the subject, one name and a few words, and one that does not gets the minutes', async () => {
+  const p = play(person([{ at: '09:00', ...MAIL, window: 'Re: the lease', text: ['From: Nell Arden <nell@rents.example>', 'The bakery lease runs three years', 'Rent stays the same'] }, PAGE('09:05', 'Ovens', 'https://shop.example/o', 'Two deck ovens for a small bakery'), AWAY('09:10')]));
+  const ask = (extra) => answer(readRequest(JSON.stringify({ format: 'presence.work.request', version: 1, from: '2026-09-15T00:00:00Z', to: '2026-09-16T00:00:00Z', map: { format: 'presence.map', version: 1, places: MAP.places }, ...extra })), async () => rows(p.observations));
+  const [mail, page] = (await ask({ mail: true })).items; assert.deepEqual([mail.kind, mail.title, mail.who], ['mail', 'Re: the lease', 'Nell Arden']); assert.ok(mail.gist.includes('three years') && mail.gist.length <= 400); assert.ok(guessed(mail).includes('p-harbor')); assert.equal(page.gist, 'Two deck ovens for a small bakery');
+  const web = play(person([PAGE('09:00', 'Re: the lease - part 2 - me@home.example - Gmail', 'https://mail.google.com/mail/u/0', 'From: Nell Arden <nell@rents.example>', 'Three years'), PAGE('09:05', ` - ${'!@'.repeat(400)}`, 'https://mail.google.com/mail/u/0', 'Nothing here to read'), AWAY('09:10')])), t = Date.now();
+  assert.equal(publish(workRecord(rows(web.observations)), { mail: true }).items[0].title, 'Re: the lease - part 2'); assert.ok(Date.now() - t < 1000);
+  for (const no of [{}, { mail: false }, { mail: 'yes' }]) { const [m] = (await ask(no)).items; assert.deepEqual([m.kind, m.links], ['private', []]); assert.ok(!/Nell|lease|Rent/.test(JSON.stringify(m))); }
+});
+test('what is kept for matching is not handed over', () => {
+  const out = publish(make([BAKE('09:00'), AWAY('09:20')], PLAN, MAP)); for (const k of ['words', 'looks', 'thread', 'newest', 'gist', 'who']) assert.ok(!(k in out.items[0]));
 });

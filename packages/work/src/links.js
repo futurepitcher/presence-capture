@@ -7,12 +7,13 @@
  *   2. a place's whole name in a title, on a folder or at the top: sure;
  *   3. a folder or an address they tied to a place: sure, unless a title names another;
  *   4. nothing sure: the best guess there is, from a name further down, shared words, what it is kept beside, or what was
- *      open around it;
+ *      open around it, all weighed together;
  *   5. no place at all: the nearest domain, as a guess, where the words give a reason for one.
  * It never makes a new place. A new curiosity is suggested, and added only by the person. Domains, goals and spaces follow
  * from the project. Every tag says why, and points at what it was read from.
  */
 import { AREA_WORDS } from './areas.js';
+import { aroundOf } from './around.js';
 import { wordsOf } from './changes.js';
 import { foldersOf, withinOf } from './within.js';
 
@@ -23,7 +24,9 @@ const telling = (s) => wordsOf(String(s ?? '')).filter((w) => /^\p{L}{3,}/u.test
 const flat = (s) => ` ${wordsOf(String(s ?? '')).join(' ')} `;
 const holds = (text, name) => { const n = flat(name); return n.trim().length > 2 && text.includes(n); };
 /** A file's title may end in its kind ("Harbor Bakery.txt"), which is no part of its name. */
-const nameOf = (it) => (it.address?.startsWith('file:') ? String(it.title ?? '').replace(/\.[a-z0-9]{1,8}$/i, '') : it.title ?? '');
+const nameOf = (it) => { const t = String(it.title ?? it.thread ?? ''); return it.address?.startsWith('file:') ? t.replace(/\.[a-z0-9]{1,8}$/i, '') : t; };
+/** Other people's words: a tag may come from them, but not one of them is said again. */
+const OTHERS = ['mail', 'message', 'conversation'];
 const under = (address, home) => {
   const norm = (s) => { let t = s; try { t = decodeURIComponent(s); } catch { /* as it is */ } return t.toLowerCase().replace(/^(?:https?|file):\/\//, '').replace(/^www\./, '').replace(/\/$/, ''); };
   const a = norm(address), h = norm(home); return h !== '' && (a === h || a.startsWith(`${h}/`));
@@ -33,6 +36,10 @@ const under = (address, home) => {
 const PLACE = ['project', 'goal', 'space'], INTEREST = ['skill', 'curiosity'];
 /** Above this, a guess stands on words of its own. Below it, it is only the best there is. */
 const FLOOR = { place: 2, interest: 1.75 };
+/** How much each reason weighs, set on made-up people. A thing's own words, when there are enough of them, are not outvoted by what is around it. */
+const OWN = 6, AROUND = 5, BESIDE = 1, FAINT = 0.1, LEAN = 0.25, ROUNDS = 5;
+/** A crowded place counts less for each thing already in it, and neighbours that disagree count less than ones that agree. */
+const CROWD = 0.4, AGREE = 0.6;
 
 /**
  * @param {ReturnType<import('./record.js').workRecord>} record
@@ -71,17 +78,9 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
     for (const [w, n] of words.get(it.id).body) if (w.length >= 4 && n >= 2 && rare(w)) m.set(w, (m.get(w) ?? 0) + 1);
   }
   const only = (id, w) => [...learned].every(([k, m]) => k === id || !m.has(w));
-  // Then, by folder and site, what the things kept there are.
-  const kept = new Map(), where = new Map(record.items.map((it) => [it.id, it.kind === 'private' ? [] : withinOf(it.address)]));
-  const keep = (it, id, weight) => { for (const g of where.get(it.id)) { const m = kept.get(g) ?? new Map(); kept.set(g, m); const v = m.get(id) ?? new Map(); m.set(id, v); v.set(it.id, Math.max(v.get(it.id) ?? 0, weight)); } };
-  for (const it of record.items) for (const l of sures(it, [...PLACE, ...INTEREST])) keep(it, l.id, 1);
-
-  const begun = record.items.flatMap((it) => it.stretches.map((x) => ({ it, from: Date.parse(x.from), to: Date.parse(x.to) }))).sort((a, b) => a.from - b.from), ended = [...begun].sort((a, b) => a.to - b.to);
+  const where = new Map(record.items.map((it) => [it.id, it.kind === 'private' ? [] : withinOf(it.address)]));
   const weighed = new Map(record.items.map((it) => [it.id, it.kind === 'private' || chosen(it) ? [] : weigh(it)]));
-  // What stands on words of its own says something of the things beside it too, though less.
-  for (const it of record.items) if (!sures(it, [...PLACE, ...INTEREST]).length) { const [x] = weighed.get(it.id).filter((x) => x.firm); if (x) keep(it, x.p.id, 0.5); }
-
-  const pooled = new Map();
+  const evidence = around();
   const faint = new Set(); // tagged only for want of anything better: still free to be a new subject
   const items = record.items.map((it) => {
     if (it.kind === 'private') return { ...it, links: [] };
@@ -98,7 +97,8 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
       found.set(q.id, link(q, l.state, 'through', `through ${l.name}`, l.evidence));
     }
     if (!chosen(it) && !found.size && it.kind !== 'app') { const d = nearest(it); if (d) { faint.add(it.id); add(d.p, 'guess', 'words', 'its words lean that way', { capture: src, words: d.hit.slice(0, 5).join(', ') }); } }
-    return { ...it, links: order([...found.values()]) };
+    const quiet = OTHERS.includes(it.kind), links = order([...found.values()]);
+    return { ...it, links: quiet ? links.map((l) => ({ ...l, evidence: l.evidence && { ...l.evidence, words: null } })) : links };
   });
   return { ...record, items, suggestions: suggest(items, faint) };
 
@@ -133,7 +133,7 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
 
   /** Every place it shares a word with, the best first. */
   function weigh(it) {
-    const w = words.get(it.id), has = (x) => w.title.has(x) || w.body.has(x), beside = besides(it);
+    const w = words.get(it.id), has = (x) => w.title.has(x) || w.body.has(x);
     return all.filter((p) => (PLACE.includes(p.kind) || INTEREST.includes(p.kind)) && !no(it, p.id)).map((p) => {
       // A word of its name counts double; so does one in the title. A word many places share, or many items hold, counts little.
       const own = new Set(names(p).flatMap(telling)); let n = 0; const hit = [];
@@ -144,65 +144,80 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
       let taught = 0;
       for (const [x] of learned.get(p.id) ?? []) if (!about.get(p.id).has(x) && has(x) && only(p.id, x)) { taught += w.title.has(x) ? 1 : 0.35; if (hit.length < 6) hit.push(x); }
       n += Math.min(3, taught);
-      // Opened in the middle of work on a project, it is more likely about it.
-      const near = beside.has(p.id); if (near && hit.length) n += 1;
       // One shared word of a longer name is chance ("Harbor seals"). A subject with a one-word name ("Lichens") has only that.
       const firm = (hit.length >= 2 || names(p).some((m) => telling(m).length === 1 && hit.includes(telling(m)[0]))) && n >= (INTEREST.includes(p.kind) ? FLOOR.interest : FLOOR.place);
-      return { p, n, hit, near, firm };
-    }).filter((x) => x.hit.length || x.near).sort((a, b) => b.firm - a.firm || b.n - a.n);
+      return { p, n, hit, firm };
+    }).filter((x) => x.hit.length).sort((a, b) => b.firm - a.firm || b.n - a.n);
   }
 
   function guess(it, found, add, src) {
     if (it.kind === 'app') return;
     const has = (kinds, state) => [...found.values()].some((l) => kinds.includes(l.kind) && (!state || l.state === state));
-    const list = weighed.get(it.id).filter((x) => !found.has(x.p.id));
-    const words_ = (x) => add(x.p, 'guess', 'words', x.near ? 'it shares words with it, and you opened it while working on it' : 'it shares words with it', { capture: src, words: x.hit.slice(0, 5).join(', ') });
     const settled = it.kind === 'page' && has(INTEREST, 'sure'); // a lesson they tied to a skill is about that
+    const list = [...(evidence.get(it.id) ?? [])].map(([id, r]) => ({ p: byId.get(id), ...r, n: r.words + r.beside + r.around })).filter((x) => !found.has(x.p.id) && !no(it, x.p.id)).sort((x, y) => y.n - x.n);
     const place = list.find((x) => PLACE.includes(x.p.kind)), interest = list.find((x) => INTEREST.includes(x.p.kind));
-    if (place?.firm && !settled && !has(PLACE)) words_(place);
-    if (interest?.firm && !has(INTEREST)) words_(interest);
-    if (has([...PLACE, ...INTEREST])) return;
-    // Nothing stands on its own. What it is kept with is the next best reason, then any word at all, then what was open around it.
-    const mates = beside(it);
-    if (mates) { add(mates.p, 'guess', 'beside', mates.why, { capture: src, words: null }); return; }
-    faint.add(it.id);
-    const whole = together(it);
-    if (whole) { add(whole.p, 'guess', 'words', whole.why, { capture: src, words: whole.hit.slice(0, 5).join(', ') }); return; }
-    // A word said once in passing ("half", "park") is no reason. One of its name, one in the title, two, or one repeated is.
-    const w = words.get(it.id), any = list.filter((x) => x.hit.length >= 2 || x.hit.some((h) => w.title.has(h) || w.body.get(h) >= 2 || names(x.p).flatMap(telling).includes(h)))[0];
-    if (any) { words_(any); return; }
-    const lean = nearest(it); if (lean) return;
-    const near = list.find((x) => x.near); if (near) add(near.p, 'guess', 'beside', 'you opened it while working on it', { capture: src, words: null });
+    const say = (x) => {
+      const top = x.words >= x.beside && x.words >= x.around ? 'words' : x.beside >= x.around ? 'beside' : 'around';
+      const why = { words: 'it shares words with it', beside: it.address?.startsWith('file:') ? 'other things in its folder are about it' : 'other pages of this site are about it', around: 'you opened it while working on it' }[top];
+      add(x.p, 'guess', top, why, { capture: src, words: x.hit?.slice(0, 5).join(', ') || null });
+    };
+    if (has(PLACE) || settled) { if (interest?.firm && !has(INTEREST)) say(interest); return; }
+    // Words for a part of life and nothing more: that part of life, and not a project in it.
+    const [first_] = list; if (!first_ || (first_.lean && first_.words > first_.beside + first_.around)) { if (!has(INTEREST)) faint.add(it.id); return; }
+    say(first_); if (!first_.firm) faint.add(it.id);
+    const other = PLACE.includes(first_.p.kind) ? interest : place; if (other?.firm && !has(INTEREST)) say(other);
   }
 
-  /** What most of the things kept beside it are: its own folder first, then the one above, or the site. */
-  function beside(it) {
-    for (const g of where.get(it.id)) {
-      const votes = [...(kept.get(g) ?? [])].map(([id, v]) => ({ p: byId.get(id), n: [...v].reduce((n, [from, w]) => n + (from === it.id ? 0 : w), 0) })).filter((x) => x.n && !no(it, x.p.id)).sort((a, b) => b.n - a.n || KINDS.indexOf(b.p.kind) - KINDS.indexOf(a.p.kind));
-      if (votes.length) return { p: votes[0].p, why: g.startsWith('file/') ? 'other things in its folder are about it' : 'other pages of this site are about it' };
+  /**
+   * Every reason at once: its own words, what it is kept with, and what was open around it. What a thing most likely is
+   * lends to its neighbours, in a few rounds, so a sheet nobody could place helps to place the calculator beside it.
+   */
+  function around() {
+    const kinds = [...PLACE, ...INTEREST], near = aroundOf(record.items.filter((it) => it.kind !== 'private'));
+    const sum = (m) => { let n = 0; for (const x of m.values()) n += x; return n; }, whole = (m) => { const n = sum(m); return n > 1 ? new Map([...m].map(([k, x]) => [k, x / n])) : m; };
+    // What is sure stays as it is: its most exact places, sharing one vote.
+    const fixed = new Map(), own = new Map();
+    for (const it of record.items) {
+      const s = sures(it, kinds), exact = s.filter((l) => !s.some((o) => o !== l && up(byId.get(o.id)).some((q) => q.id === l.id)));
+      if (exact.length) fixed.set(it.id, new Map(exact.map((l) => [l.id, 1 / exact.length])));
+      own.set(it.id, alone(it));
     }
-    return null;
-  }
-
-  /** One quote says little, and a folder of them says more: the words of everything kept with it, taken as one. */
-  function together(it) {
-    for (const g of where.get(it.id)) {
-      if (!pooled.has(g)) {
-        const inside = record.items.filter((o) => where.get(o.id).includes(g)); let best = null;
-        if (inside.length > 1) for (const p of all.filter((x) => PLACE.includes(x.kind) || INTEREST.includes(x.kind))) {
-          const own = new Set(names(p).flatMap(telling)); let n = 0; const hit = [];
-          for (const x of about.get(p.id)) {
-            const k = inside.filter((o) => words.get(o.id).title.has(x) || words.get(o.id).body.has(x)).length; if (!k) continue;
-            // A word found here and hardly anywhere else is what this folder is about.
-            n += (share.get(`${p.kind}\0${x}`) === 1 ? 1 : 0.4) * (own.has(x) ? 1.5 : 1) * (k / held.get(x)) * Math.min(3, k); hit.push(x);
-          }
-          if (n >= 1 && (!best || n > best.n)) best = { p, n, hit, why: g.startsWith('file/') ? 'its folder shares words with it' : 'this site shares words with it' };
-        }
-        pooled.set(g, best);
+    const mates = new Map(); for (const it of record.items) for (const g of where.get(it.id)) mates.set(g, [...(mates.get(g) ?? []), it.id]);
+    let now = new Map(record.items.map((it) => [it.id, fixed.get(it.id) ?? whole(new Map([...own.get(it.id)].map(([k, x]) => [k, x.v * (x.firm ? OWN : 1)])))])), parts = new Map();
+    for (let r = 0; r < ROUNDS; r++) {
+      // A big project is near everything. What says something is being nearer to it than usual.
+      const mass = new Map(); for (const m of now.values()) for (const [id, x] of m) mass.set(id, (mass.get(id) ?? 0) + x);
+      const kept = new Map([...mates].filter(([, ids]) => ids.length > 1).map(([g, ids]) => { const m = new Map(); for (const o of ids) for (const [id, x] of now.get(o)) m.set(id, (m.get(id) ?? 0) + x); return [g, m]; }));
+      const next = new Map(); parts = new Map();
+      for (const it of record.items) {
+        if (it.kind === 'private') { next.set(it.id, new Map()); continue; }
+        const m = new Map(), at = (id) => { let x = m.get(id); if (!x) m.set(id, x = { words: 0, beside: 0, around: 0, hit: [], firm: false }); return x; };
+        for (const [id, x] of own.get(it.id)) Object.assign(at(id), { words: x.v * (x.firm ? OWN : 1), hit: x.hit, firm: x.firm, lean: x.lean });
+        let part = BESIDE; for (const g of where.get(it.id)) { const n = mates.get(g).length - 1; if (!n) continue; for (const [id, x] of kept.get(g)) { const others = x - (now.get(it.id).get(id) ?? 0); if (others > 1e-9) at(id).beside += part * others / n; } part *= 0.3; }
+        for (const [o, w] of near.get(it.id)) for (const [id, x] of now.get(o)) at(id).around += w * x * (1 + mass.get(id)) ** -CROWD;
+        // Neighbours that agree say a lot, and a mixed lot of them says little.
+        let n = 0, squares = 0; for (const x of m.values()) { n += x.around; squares += x.around ** 2; }
+        for (const x of m.values()) x.around *= AROUND * (n ? squares / n ** 2 : 0) ** AGREE;
+        for (const id of [...m.keys()]) if (no(it, id)) m.delete(id);
+        parts.set(it.id, m);
+        next.set(it.id, fixed.get(it.id) ?? whole(new Map([...m].map(([k, x]) => [k, x.words + x.beside + x.around]))));
       }
-      const b = pooled.get(g); if (b && !no(it, b.p.id)) return b;
+      now = next;
     }
-    return null;
+    return parts;
+  }
+
+  /** How much its own words say for each place, 0 to 1. Everyday words for a part of life lean a little to what is in it. */
+  function alone(it) {
+    const w = words.get(it.id), m = new Map(); if (it.kind === 'private') return m;
+    for (const x of weighed.get(it.id)) {
+      const some = x.hit.length >= 2 || x.hit.some((h) => w.title.has(h) || w.body.get(h) >= 2 || names(x.p).flatMap(telling).includes(h));
+      const v = x.firm ? 0.35 + Math.min(1, x.n / 8) * 0.65 : some ? FAINT * Math.min(1, x.n / 2) : 0; if (v) m.set(x.p.id, { v, hit: x.hit, firm: x.firm });
+    }
+    const d = nearest(it); if (!d) return m;
+    const inside = all.filter((p) => (PLACE.includes(p.kind) || INTEREST.includes(p.kind)) && up(p).includes(d.p)), ends = inside.filter((p) => !inside.some((q) => up(q).includes(p)));
+    for (const p of ends) { const x = m.get(p.id) ?? { v: 0, hit: d.hit, firm: false, lean: true }; m.set(p.id, { ...x, v: x.v + LEAN * Math.min(1, d.n / 4) / Math.sqrt(ends.length) }); }
+    return m;
   }
 
   function tasks(it, found, add, src) {
@@ -230,18 +245,6 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
     }).filter((x) => x.n >= 2).sort((a, b) => b.n - a.n)[0];
   }
 
-  /** The projects this was opened in the middle of: work on one just before and just after, or up to ten minutes before. */
-  function besides(it) {
-    const out = new Set();
-    const at = (list, key, time) => { let lo = 0, hi = list.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (list[mid][key] <= time) lo = mid + 1; else hi = mid; } return lo; };
-    for (const s of it.stretches) {
-      const from = Date.parse(s.from), to = Date.parse(s.to), near = [];
-      for (let i = at(ended, 'to', from + 1000) - 1; i >= 0 && from - ended[i].to < 10 * 60_000; i--) if (ended[i].it !== it) { near.push(ended[i]); break; }
-      for (let i = at(begun, 'from', to - 1001); i < begun.length && begun[i].from - to < 10 * 60_000; i++) if (begun[i].it !== it) { near.push(begun[i]); break; }
-      for (const n of near) for (const l of sures(n.it, ['project'])) out.add(l.id);
-    }
-    return out;
-  }
 }
 const link = (p, state, by, why, evidence) => ({ kind: p.kind, id: p.id, name: p.name, state, by, why, evidence });
 const order = (ls) => ls.sort((a, b) => (a.state === b.state ? 0 : a.state === 'sure' ? -1 : 1) || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind));
