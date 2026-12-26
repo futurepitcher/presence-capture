@@ -11,6 +11,9 @@ node bin/work.js --from 2026-10-06T09:00:00Z --to 2026-10-06T18:00:00Z --map map
   "/Applications/Presence Capture.app/Contents/MacOS/pcap-mcp" --grant <grant_id>
 ```
 
+Another app can ask with its own map, and with what the person put right, through
+`--request` ([FORMAT.md](FORMAT.md#a-request)). It isn't part of the Mac app, and nothing starts it by itself.
+
 It's a client, like any agent. It reads through `timeline` under a grant, so an
 excluded window, a forgotten stretch or a redacted password was never there to
 leave out, and every read is in the egress log. It adds no tool to the server

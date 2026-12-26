@@ -19,6 +19,9 @@ const BROWSERS = /^(?:com\.apple\.safari|com\.google\.chrome|company\.thebrowser
 /** Pages that are documents: what changes on them was most likely changed here. */
 const EDITORS = /^https?:\/\/(?:docs\.google\.com\/(?:document|spreadsheets|presentation)|(?:www\.)?notion\.so|(?:www\.)?figma\.com\/(?:design|file|board|slides)|[^/]*\.sharepoint\.com|(?:www\.)?canva\.com\/design|coda\.io\/d|[^/]*\.atlassian\.net\/wiki|linear\.app|miro\.com\/app|paper\.dropbox\.com)/i;
 
+/** Capture keeps no query, so on these every video, search or thread has one address. The title tells them apart. */
+const ONE_ADDRESS = /^https?:\/\/[^/]+\/(?:.*\/)?(?:watch|search|results|item|view|viewer|thread|[^/]+\.(?:php|aspx?|jsp|cgi))\/?$/i;
+
 /** Talk with other people: time and with whom, but a new message is not an edit. */
 const TALK_APPS = /^(?:com\.tinyspeck\.slackmacgap|com\.microsoft\.teams2?|us\.zoom\.xos|com\.cisco\.webex.*|com\.google\.meet)$/i;
 const TALK_SITES = /^(?:app\.slack\.com|teams\.(?:microsoft|live)\.com|meet\.google\.com|[^/]*\.zoom\.us)$/i;
@@ -56,7 +59,7 @@ export function workRecord(rows, { from, to, quietApps = QUIET_APPS, quietSites 
     const browser = BROWSERS.test(f.app ?? '');
     // The address names a page or a file best. With none, the app and the window's title do.
     const talk = TALK_APPS.test(f.app ?? '') || TALK_SITES.test(site ?? ''), plain = PLAIN_APPS.test(f.app ?? '');
-    const key = f.part ? f.part : quiet ? `quiet\0${site ?? f.app}` : f.url ? `url\0${f.url.replace(/\/$/, '')}` : `win\0${f.app}\0${title}`;
+    const key = f.part ? f.part : quiet ? `quiet\0${site ?? f.app}` : f.url ? `url\0${f.url.replace(/\/$/, '')}${title && ONE_ADDRESS.test(f.url) ? `\0${title}` : ''}` : `win\0${f.app}\0${title}`;
     let it = items.get(key);
     if (!it) {
       const kind = quiet ? 'private' : talk ? 'conversation' : plain ? 'app' : f.part ? 'document' : browser ? (f.url && EDITORS.test(f.url) ? 'document' : 'page') : title ? 'document' : 'app';
@@ -147,5 +150,5 @@ export const publish = (record) => ({ ...record, items: record.items.map(({ word
 export function summary(record) {
   return { format: 'presence.work.summary', version: 1, from: record.from, to: record.to,
     items: record.items.filter((i) => i.minutes >= 1).map((i) => ({ kind: i.kind, app: i.app, from: i.from, minutes: i.minutes,
-      changes: i.changes.length, links: i.links.filter((l) => l.state === 'sure').map(({ kind, id, name }) => ({ kind, id, name })) })) };
+      changes: i.changes.length, links: i.links.map(({ kind, id, name, state }) => ({ kind, id, name, state })) })) };
 }

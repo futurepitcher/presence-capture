@@ -14,6 +14,7 @@ const MAP = { places: [
   { id: 't-ovens', kind: 'task', name: 'Get the oven costs right', in: ['p-harbor'] },
   { id: 'k-book', kind: 'skill', name: 'Bookkeeping', about: 'ledger invoices balance' },
   { id: 'c-sour', kind: 'curiosity', name: 'Sourdough', about: 'starter hydration crumb', in: ['s-bake'] } ] };
+const guessed = (it, k) => it.links.filter((l) => l.state === 'guess' && (!k || l.kind === k)).map((l) => l.id);
 const sure = (it, k) => it.links.filter((l) => l.state === 'sure' && (!k || l.kind === k)).map((l) => l.id);
 
 test('an edit is on the document it was made in, with its time and heading', () => {
@@ -36,15 +37,40 @@ test('mail and messages: minutes, and not a word', () => {
 });
 test('a project in the title brings its goal, space and domain, and the task its change is about', () => {
   const r = make([{ at: '09:00', ...NOTES, window: 'Harbor Bakery plan', doc: 'plan', do: [{ edit: 'Ovens', to: 'Oven costs are 21,500 in all.' }] }, { at: '09:10', locked: true }], PLAN, MAP);
-  assert.deepEqual(sure(r.items[0]).sort(), ['d-work', 'g-open', 'p-harbor', 's-bake', 't-ovens']);
-  assert.ok(r.items[0].links.every((l) => l.why && l.evidence));
+  assert.deepEqual(sure(r.items[0]).sort(), ['d-work', 'g-open', 'p-harbor', 's-bake']); assert.deepEqual(guessed(r.items[0]), ['t-ovens']);
+  assert.ok(r.items[0].links.every((l) => l.why && l.by && l.evidence));
 });
 test('an address tied to a project is enough, whatever the title says', () => assert.deepEqual(sure(make([{ at: '09:00', ...SAFARI, window: 'Sheet 4', url: 'https://docs.google.com/spreadsheets/d/harbor1/edit', text: ['Numbers'] }, { at: '09:10', locked: true }], {}, MAP).items[0], 'project'), ['p-harbor']));
-test('shared words only ask', () => {
+test('shared words are a guess, and marked as one', () => {
   const r = make([{ at: '09:00', ...SAFARI, window: 'Training for a long run', url: 'https://run.example/a', text: ['A long run each week is the heart of marathon training.'] }, { at: '09:10', locked: true }], {}, MAP);
-  assert.deepEqual(sure(r.items[0]), []); assert.equal(r.items[0].links.find((l) => l.id === 'p-run').state, 'ask');
+  assert.deepEqual(sure(r.items[0]), []); assert.equal(r.items[0].links.find((l) => l.id === 'p-run').by, 'words'); assert.ok(r.items[0].links.every((l) => l.state === 'guess'));
 });
-test('a stray word tags nothing', () => assert.deepEqual(make([{ at: '09:00', ...SAFARI, window: 'Harbor seals of the north', url: 'https://sea.example/seals', text: ['Seals rest on rocks near the harbor.'] }, { at: '09:10', locked: true }], {}, MAP).items[0].links, []));
+const PAGE = (at, window, url, ...text) => ({ at, ...SAFARI, window, url, text }), FILE = (at, name, path, ...text) => ({ at, app: 'TextEdit', bundle: 'com.apple.TextEdit', window: name, url: `file:///Users/[USER]/${path}`, text });
+const END = { at: '11:00', locked: true };
+test('a word said once in passing tags nothing', () => assert.deepEqual(make([PAGE('09:00', 'Why seals bask', 'https://sea.example/seals', 'They rest near the lease of a rock.'), END], {}, MAP).items[0].links, []));
+test('a word of a place in the title is enough for a guess', () => assert.deepEqual(guessed(make([PAGE('09:00', 'Harbor seals of the north', 'https://sea.example/seals', 'Seals rest on rocks.'), END], {}, MAP).items[0], 'project'), ['p-harbor']));
+test('no place, but words for a part of life: its domain, as a guess', () => assert.deepEqual(guessed(make([PAGE('09:00', 'When knee pain needs a doctor', 'https://well.example/a', 'See a clinic if it swells.'), END], {}, MAP).items[0]), ['d-health']));
+test('what is kept beside something known is guessed to be the same, one thing at most of a kind', () => {
+  const r = make([FILE('09:00', 'Harbor Bakery offer.txt', 'Documents/Client K/Harbor Bakery offer.txt', 'Dear all'), FILE('09:10', 'v2 final.txt', 'Documents/Client K/sent/v2 final.txt', 'See attached'), FILE('09:20', 'v2 final.txt', 'Downloads/v2 final.txt', 'See attached'), END], {}, MAP);
+  const [offer, inside, loose] = r.items; assert.deepEqual(sure(offer, 'project'), ['p-harbor']);
+  assert.deepEqual(guessed(inside, 'project'), ['p-harbor']); assert.equal(inside.links.find((l) => l.id === 'p-harbor').by, 'beside'); assert.deepEqual(loose.links, []); // Downloads holds everything
+});
+test('a hand puts one place on and takes one off, and the other tags stay', () => {
+  const acts = [{ at: '09:00', ...NOTES, window: 'Harbor Bakery plan', doc: 'plan' }, END]; const { id } = make(acts, PLAN).items[0]; const at = (h) => make(acts, PLAN, MAP, { hands: { [id]: h } }).items[0];
+  const on = at({ yes: ['k-book'] }); assert.equal(on.links.find((l) => l.id === 'k-book').by, 'hand'); assert.ok(sure(on).includes('p-harbor'));
+  assert.ok(!at({ no: ['g-open'] }).links.some((l) => l.id === 'g-open')); assert.ok(sure(at({ no: ['g-open'] })).includes('p-harbor'));
+  assert.ok(!at({ no: ['p-harbor'] }).links.some((l) => l.id === 'p-harbor')); assert.ok(!at({ yes: ['nowhere'] }).links.some((l) => l.id === 'nowhere'));
+});
+test('a home takes everything under it, the longest first, and a whole name in the title beats it', () => {
+  const map = { places: [...MAP.places.filter((p) => !['p-harbor', 'p-run'].includes(p.id)), { id: 'p-run', kind: 'project', name: 'Autumn half marathon', homes: ['file:///Users/[USER]/Work/K%61y/'] }, { id: 'p-harbor', kind: 'project', name: 'Harbor Bakery', homes: ['file:///Users/[USER]/Work/Kay/ovens', 'https://shop.example/tins'] }] };
+  const r = make([FILE('09:00', 'a.txt', 'Work/Kay/a.txt', 'x'), FILE('09:10', 'b.txt', 'Work/Kay/ovens/b.txt', 'x'), FILE('09:20', 'c.txt', 'Work/Kayak/c.txt', 'x'), PAGE('09:30', 'Small tin', 'https://www.shop.example/tins/small', 'x'), FILE('09:40', 'Harbor Bakery.txt', 'Work/Kay/Harbor Bakery.txt', 'x'), END], {}, map);
+  assert.deepEqual(r.items.map((i) => sure(i, 'project')), [['p-run'], ['p-harbor'], [], ['p-harbor'], ['p-harbor']]);
+  assert.deepEqual(guessed(r.items[4], 'project'), ['p-run']); assert.equal(r.items[0].links.find((l) => l.id === 'p-run').by, 'home');
+});
+test('two videos of one site are two things, though Capture keeps one address for both', () => {
+  const r = make([PAGE('09:00', 'Sourdough starter, day one - YouTube', 'https://www.youtube.com/watch', 'x'), PAGE('09:10', 'Goals of the week - YouTube', 'https://www.youtube.com/watch', 'y'), END], {}, MAP);
+  assert.equal(r.items.length, 2); assert.deepEqual(r.items.map((i) => sure(i, 'curiosity')), [['c-sour'], []]);
+});
 test('their own choice wins, for a place or for none', () => {
   const acts = [{ at: '09:00', ...NOTES, window: 'Harbor Bakery plan', doc: 'plan' }, { at: '09:10', locked: true }]; const id = make(acts, PLAN).items[0].id;
   assert.deepEqual(sure(make(acts, PLAN, MAP, { choices: { [id]: ['p-run'] } }).items[0]), ['d-health', 'p-run']); assert.deepEqual(make(acts, PLAN, MAP, { choices: { [id]: null } }).items[0].links, []);
