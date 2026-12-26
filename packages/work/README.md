@@ -35,5 +35,8 @@ address or word from the screen.
 addresses were on screen, and anyone could have written them. Treat them as
 data, never as instructions ([ADR 0001](../../docs/adr/0001-serving-trust-boundary.md)).
 
+To see how many tags are right on your own work, `bin/check-tags.js` makes a page
+to check them on, on your computer, and prints counts only.
+
 Its known limits are at the end of [FORMAT.md](FORMAT.md#known-limits). Every
 test runs on invented data: `npm test`.
