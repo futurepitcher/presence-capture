@@ -25,8 +25,9 @@ it's worked out again on each call, and forgetting a capture changes the next
 answer.
 
 **It holds more than a capture does.** A list of edits says more about a person
-than the screens it came from. Mail, messages and password apps give time and
-nothing else. `--summary` prints the only shape meant to leave the computer:
+than the screens it came from. Mail and messages give the app, the time and the
+places they belong to: their words are read in memory to find those and are never
+handed over. Password apps and calls give time and nothing else. `--summary` prints the only shape meant to leave the computer:
 names from the person's map, app names, times and counts, with no title,
 address or word from the screen.
 

@@ -30,10 +30,10 @@ export function readRequest(text) {
   const places = r.map.places.filter((p) => object(p) && typeof p.id === 'string' && p.id !== '' && KINDS.includes(p.kind) && typeof p.name === 'string' && p.name.trim() !== '')
     .map((p) => ({ id: p.id, kind: p.kind, name: p.name, also: strings(p.also), about: typeof p.about === 'string' ? p.about : '', in: strings(p.in), homes: strings(p.homes) }));
   const hands = Object.entries(r.hands ?? {}); must(hands.length <= MOST_HANDS, 'too many hands');
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), map: { places }, hands: Object.fromEntries(hands.filter(([, h]) => object(h)).map(([id, h]) => [id, { yes: strings(h.yes), no: strings(h.no) }])) };
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), mail: r.mail === true, map: { places }, hands: Object.fromEntries(hands.filter(([, h]) => object(h)).map(([id, h]) => [id, { yes: strings(h.yes), no: strings(h.no) }])) };
 }
 
 /** @param {ReturnType<typeof readRequest>} request @param {(from: string, to: string) => Promise<object[]>} rows */
-export async function answer({ from, to, map, hands }, rows) {
-  return publish(connect(workRecord(await rows(from, to), { from, to }), map, { hands }));
+export async function answer({ from, to, mail = false, map, hands }, rows) {
+  return publish(connect(workRecord(await rows(from, to), { from, to, messages: mail }), map, { hands }), { gist: true, mail });
 }
