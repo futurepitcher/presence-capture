@@ -101,6 +101,8 @@ export function workRecord(rows, { from, to, quietApps = QUIET_APPS, quietSites 
   const messageOf = (f, lines) => {
     const place = `message\0${siteOf(f.url) ?? f.app}\0${cleanTitle(f.window, f.name) ?? ''}\0`;
     const list = lists.get(place) ?? new Set(); lists.set(place, list);
+    // A mail in a window named after its subject is one thread, also while it's being written.
+    const title = cleanTitle(f.window, f.name); if (title && !MAILBOX.test(title) && (MAIL.test(f.app ?? '') || MAIL.test(siteOf(f.url) ?? ''))) return `${place}0`;
     const own = lines.filter((l) => !list.has(l)), mine = [...items.values()].filter((i) => i.key.startsWith(place)); let best = null, most = 0;
     for (const i of mine) { const n = own.filter((l) => i.trail.seen.has(l)).length; if (n > most) { best = i; most = n; } }
     if (best && most >= own.length * 0.6) return best.key;
@@ -197,11 +199,11 @@ const from_ = (lines) => /^from: ?([^<\n]+)/im.exec(lines.join('\n'))?.[1].trim(
 /**
  * The record as it is handed over on this computer: everything but what is kept for matching.
  * @param {{gist?: boolean, mail?: boolean}} [options]
- *   gist: with some of the words of each document and page. mail: with the subject, the name and some of the words of mail, messages and conversations too.
+ *   gist: with some of the words of each document and page. mail: with the subject, the name, some of the words and the promises of mail, messages and conversations too.
  */
-export const publish = (record, { gist = false, mail = false } = {}) => ({ ...record, items: record.items.map(({ words, looks, thread, newest, ...i }) => {
-  if (i.kind === 'mail' || i.kind === 'message') return mail ? { ...i, title: thread && subjectOf(thread), who: i.kind === 'mail' ? from_(words) : thread, gist: gistOf(newest, true) } : i;
-  if (i.kind === 'conversation') return mail ? { ...i, gist: gistOf(newest, true) } : i;
+export const publish = (record, { gist = false, mail = false } = {}) => ({ ...record, items: record.items.map(({ words, looks, thread, newest, promises, ...i }) => {
+  if (i.kind === 'mail' || i.kind === 'message') return mail ? { ...i, title: thread && subjectOf(thread), who: i.kind === 'mail' ? from_(words) : thread, gist: gistOf(newest, true), ...(promises && { promises }) } : i;
+  if (i.kind === 'conversation') return mail ? { ...i, gist: gistOf(newest, true), ...(promises && { promises }) } : i;
   return gist && i.kind !== 'app' && i.kind !== 'private' ? { ...i, gist: gistOf(words, false) } : i;
 }) });
 
@@ -212,5 +214,5 @@ export const publish = (record, { gist = false, mail = false } = {}) => ({ ...re
 export function summary(record) {
   return { format: 'presence.work.summary', version: 1, from: record.from, to: record.to,
     items: record.items.filter((i) => i.minutes >= 1).map((i) => ({ kind: i.kind, app: i.app, from: i.from, minutes: i.minutes,
-      changes: i.changes.length, links: i.links.map(({ kind, id, name, state }) => ({ kind, id, name, state })) })) };
+      ...(i.doing !== undefined && { doing: i.doing, part: i.part }), changes: i.changes.length, links: i.links.map(({ kind, id, name, state }) => ({ kind, id, name, state })) })), ...(record.time && { focus: record.focus, time: record.time }) };
 }

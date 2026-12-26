@@ -3,7 +3,7 @@
 One written format for what someone did on their computer, so any tool can share it without sharing code. It is worked out from Capture's rows each time it is asked for, on the same computer, and never saved. Forget something in Capture and the next record no longer has it.
 
 ## A record
-`{format: "presence.work", version: 1, from, to, items: [], suggestions: []}`
+`{format: "presence.work", version: 1, from, to, items: [], suggestions: [], focus: [], time: []}`
 
 | Field of an item | What it holds |
 |---|---|
@@ -16,6 +16,9 @@ One written format for what someone did on their computer, so any tool can share
 | `changes` | Documents only: `{at, until, what: added/removed/changed/moved, before, after, near, sure: sure/maybe, sources}`. `near` is the heading above it |
 | `reading` | Pages only: `{visits, lines_seen, words_seen}` |
 | `links` | `{kind, id, name, state, by, why, evidence}`: see below |
+| `doing` | `writing`, `reading`, `watching`, `listening`, `talking`, `meeting` or `using` (a tool), or `null`: see Layers |
+| `part` | `working`, `lookup`, `other` or `null`: see Layers |
+| `promises` | Only when mail was asked for, on mail, messages and conversations: `{line, who: me/them/null, due}` |
 | `sources` | The Capture rows it was read from |
 
 ## The map
@@ -47,6 +50,17 @@ A wrong tag takes one tap to fix, and a missing one is never seen. So everything
 
 An edit belongs to the places of its document. A task's link names the edit it came from, in `evidence.at`. Every link says why, and points at what it was read from.
 
+## Layers
+More of what a record shows about how someone worked. Each comes from what was on screen and when. None says how they felt, or how well they did, and none is a score.
+
+| Layer | What it says | From |
+|---|---|---|
+| `doing` on an item | What they were doing with it, mostly | The kind of thing, its address, and whether anything on it changed |
+| `part` on an item | `working` on it, a `lookup` for something else, or `other` | `doing`, and whether its tag is a project or an interest. As right as the tag is |
+| `focus` on the record | `{from, to, minutes, state, place, switches}`. `steady`: 15 minutes or more, four fifths of it on one place, whatever windows it took. `switching`: 10 minutes or more going back and forth between places. The rest isn't listed | What was in front, and its tag |
+| `time` on the record | For each place `{id, kind, name, minutes, days: {<date>: minutes}, things, edits, visits}`, the most minutes first. Dates are by this computer's clock | The items tagged with it. A thing with two tags counts for both |
+| `promises` on an item | A line where somebody says they will do something for someone else, who, and the words that say when | Rules, in English. Offer one as a to-do, and never add it by itself |
+
 ## A request
 For an app that keeps the person's map: `presence-capture-work --request -- <server command>`. One JSON object on stdin, one on stdout (the record), and nothing kept.
 
@@ -54,7 +68,7 @@ For an app that keeps the person's map: `presence-capture-work --request -- <ser
 
 - `from`, `to`: ISO times, 7 days apart at most.
 - `hands`: `{<item id>: {yes?: [place ids], no?: [place ids]}}`, what the person put on or took off.
-- `mail`: `true` to have mail and messages in the answer, tagged, with `title` (the subject or the chat's name), `who` and `gist`. Without it they are `private`: the app and the minutes. Ask only when the person switched it on.
+- `mail`: `true` to have mail and messages in the answer, tagged, with `title` (the subject or the chat's name), `who`, `gist` and `promises`. Without it they are `private`: the app and the minutes. Ask only when the person switched it on.
 - To teach a folder or a site from one fix, add it to the place's `homes`. The narrowest one is the safest: a section of a site (`https://shop.example/flooring`) before the whole of it, and never a folder or a site that holds everything.
 - An unknown field is ignored. What goes wrong is one line on stderr with no word from the screen, and an exit that isn't 0.
 
@@ -62,10 +76,10 @@ For an app that keeps the person's map: `presence-capture-work --request -- <ser
 - It is read through one of Capture's grants, so excluded windows, hidden apps, forgotten stretches and passwords were never there to leave out.
 - Password apps and calls are `private`: the app and the minutes, and nothing else.
 - Mail and messages are one item for each mail or chat. Their words are read to find the places, in memory, and are gone when the answer is written. Without `mail: true` in a request, the record never holds a subject, a sender, an address or a word of them, not even the word a tag came from. An `id` is a hash made partly from those words, so keep it on this computer too.
-- With `mail: true`, the subject, one name and a few words are in the answer. They are for the asking app's memory and its own window on this computer: not a file, a log, a prompt or a sync.
+- With `mail: true`, the subject, one name, a few words and any promises are in the answer. They are for the asking app's memory and its own window on this computer: not a file, a log, a prompt or a sync.
 - A mail or chat with a sign-in code or link, and a bare list of mail, stay `private` either way.
 - Conversations (Slack, Teams, Zoom) give a title and minutes, and a tag doesn't say which word it came from. Messages are other people's words and are not kept as changes.
-- **Only the summary may leave the computer** (`presence.work.summary`): names from the person's own map, app names, times and counts. No title, address or word from the screen. Guesses are in it, marked.
+- **Only the summary may leave the computer** (`presence.work.summary`): names from the person's own map, app names, times and counts, with every layer but `promises`. No title, address or word from the screen. Guesses are in it, marked.
 
 ## Known limits
 - Only words that were on screen. A change nobody scrolled to is found when it is next seen.
@@ -73,6 +87,8 @@ For an app that keeps the person's map: `presence-capture-work --request -- <ser
 - It reads words, not meaning: a page on worktops is not tied to "New kitchen" unless they share words.
 - Tested on made-up screens only, not yet on a real Mac. Guesses are often wrong.
 - A thing opened by the way, in the middle of other work, may be tagged with that work.
+- `part` is wrong for about a third of things on made-up people, mostly mail and chats. A chat about a project counts as `working`, which not everyone would say. `switching` is found for less than half of the time that was.
+- `promises` misses what is said another way ("count on me"), and takes a plan for a promise now and then.
 - A sign-in code is known by the words around it, in English only.
 - In one mail window, the list beside the messages is known as a list once two messages were seen.
 - A page's address has no query, so two videos or searches on one site are told apart by their titles.

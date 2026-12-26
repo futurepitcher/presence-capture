@@ -49,7 +49,8 @@ const CROWD = 0.4, AGREE = 0.6;
  *   choices: everything an item belongs to, by item id, in place of what would be found: place ids, or null for none.
  */
 export function connect(record, map, { hands = {}, choices = {} } = {}) {
-  const all = map.places.filter((p) => KINDS.includes(p.kind));
+  const list = (x) => (Array.isArray(x) ? x : x ? [x] : []); // one place above may be written without a list
+  const all = map.places.filter((p) => KINDS.includes(p.kind)).map((p) => ({ ...p, in: list(p.in), also: list(p.also), homes: list(p.homes) }));
   const byId = new Map(all.map((p) => [p.id, p]));
   const up = (p, out = []) => { for (const id of p.in ?? []) { const q = byId.get(id); if (q && q !== p && !out.includes(q)) { out.push(q); up(q, out); } } return out; };
   const names = (p) => [p.name, ...(p.also ?? [])];
