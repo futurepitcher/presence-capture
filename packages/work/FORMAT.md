@@ -87,7 +87,7 @@ For an app that keeps the person's map: `presence-capture-work --request -- <ser
 - It reads words, not meaning: a page on worktops is not tied to "New kitchen" unless they share words.
 - Tested on made-up screens only, not yet on a real Mac. Guesses are often wrong.
 - A thing opened by the way, in the middle of other work, may be tagged with that work.
-- `part` is wrong for about a third of things on made-up people, mostly small talk taken for work. `switching` is found for less than half of the time that was.
+- `part` is wrong for about a third of things on made-up people, mostly mail and chats. A chat about a project counts as `working`, which not everyone would say. `switching` is found for less than half of the time that was.
 - `promises` misses what is said another way ("count on me"), and takes a plan for a promise now and then.
 - A sign-in code is known by the words around it, in English only.
 - In one mail window, the list beside the messages is known as a list once two messages were seen.
