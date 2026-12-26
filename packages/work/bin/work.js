@@ -11,7 +11,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { answer, connect, openCapture, publish, readRequest, RequestError, summary, workRecord } from '../src/index.js';
+import { answer, connect, layers, openCapture, publish, readRequest, RequestError, summary, workRecord } from '../src/index.js';
 import { MOST_BYTES } from '../src/request.js';
 
 const USAGE = 'usage: presence-capture-work (--from <time> --to <time> [--map <file>] [--summary] | --request) -- <server command>\n';
@@ -47,7 +47,7 @@ if (o.request) {
   const map = o.map ? JSON.parse(readFileSync(o.map, 'utf8')) : { places: [] };
   const capture = await openCapture({ command, args });
   try {
-    const record = connect(workRecord(await capture.rows(o.from, o.to), { from: o.from, to: o.to }), map);
+    const record = layers(connect(workRecord(await capture.rows(o.from, o.to), { from: o.from, to: o.to }), map));
     await print(o.summary ? summary(record) : publish(record));
   } finally {
     capture.close();

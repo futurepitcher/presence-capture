@@ -3,6 +3,7 @@
  * each thing belong to? JSON in, JSON out, and nothing kept. The answer holds words from the screen, so it is for the
  * app that asked, on this computer. FORMAT.md has both shapes.
  */
+import { layers } from './layers.js';
 import { connect, KINDS } from './links.js';
 import { publish, workRecord } from './record.js';
 
@@ -35,5 +36,5 @@ export function readRequest(text) {
 
 /** @param {ReturnType<typeof readRequest>} request @param {(from: string, to: string) => Promise<object[]>} rows */
 export async function answer({ from, to, mail = false, map, hands }, rows) {
-  return publish(connect(workRecord(await rows(from, to), { from, to, messages: mail }), map, { hands }), { gist: true, mail });
+  return publish(layers(connect(workRecord(await rows(from, to), { from, to, messages: mail }), map, { hands })), { gist: true, mail });
 }

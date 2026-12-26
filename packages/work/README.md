@@ -4,7 +4,9 @@ Capture keeps the words that were on screen, window titles and page addresses.
 This works out what they add up to: **what changed** in a document (before,
 after, under which heading), **which pages were read** and for how long, and
 **what each belongs to** in the person's own map of domains, goals, spaces,
-projects, tasks, skills and curiosities. The shape is in [FORMAT.md](FORMAT.md).
+projects, tasks, skills and curiosities. It also says what they were doing with
+each thing, which stretches were steady and which were switching, how long each
+place got, and what was promised in mail and chats. The shape is in [FORMAT.md](FORMAT.md).
 
 ```sh
 node bin/work.js --from 2026-10-06T09:00:00Z --to 2026-10-06T18:00:00Z --map map.json -- \
