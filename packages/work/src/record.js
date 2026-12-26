@@ -190,6 +190,8 @@ const gistOf = (lines, newest) => {
   for (const l of newest ? [...lines].reverse() : lines) { if (!newest && l.split(' ').length < 3) continue; if (l.length > left) { if (!out.length) out.push(l.slice(0, left)); break; } out.push(l); left -= l.length + 1; }
   return (newest ? out.reverse() : out).join('\n') || null;
 };
+/** A mail site ends its title with the person's own address, and its name. */
+const subjectOf = (title) => { const parts = title.split(/ [-–] /), at = parts.findIndex((p, n) => n > 0 && n >= parts.length - 2 && p.includes('@') && !p.includes(' ')); return at < 0 ? title : parts.slice(0, at).join(' - '); };
 const from_ = (lines) => /^from: ?([^<\n]+)/im.exec(lines.join('\n'))?.[1].trim() || null;
 
 /**
@@ -198,7 +200,7 @@ const from_ = (lines) => /^from: ?([^<\n]+)/im.exec(lines.join('\n'))?.[1].trim(
  *   gist: with some of the words of each document and page. mail: with the subject, the name and some of the words of mail, messages and conversations too.
  */
 export const publish = (record, { gist = false, mail = false } = {}) => ({ ...record, items: record.items.map(({ words, looks, thread, newest, ...i }) => {
-  if (i.kind === 'mail' || i.kind === 'message') return mail ? { ...i, title: thread?.replace(/ [-–] \S+@\S+(?: [-–] (?:Gmail|Outlook))?$/i, '') ?? null, who: i.kind === 'mail' ? from_(words) : thread, gist: gistOf(newest, true) } : i;
+  if (i.kind === 'mail' || i.kind === 'message') return mail ? { ...i, title: thread && subjectOf(thread), who: i.kind === 'mail' ? from_(words) : thread, gist: gistOf(newest, true) } : i;
   if (i.kind === 'conversation') return mail ? { ...i, gist: gistOf(newest, true) } : i;
   return gist && i.kind !== 'app' && i.kind !== 'private' ? { ...i, gist: gistOf(words, false) } : i;
 }) });

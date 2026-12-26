@@ -123,6 +123,8 @@ test('an app that asks for mail gets the subject, one name and a few words, and 
   const p = play(person([{ at: '09:00', ...MAIL, window: 'Re: the lease', text: ['From: Nell Arden <nell@rents.example>', 'The bakery lease runs three years', 'Rent stays the same'] }, PAGE('09:05', 'Ovens', 'https://shop.example/o', 'Two deck ovens for a small bakery'), AWAY('09:10')]));
   const ask = (extra) => answer(readRequest(JSON.stringify({ format: 'presence.work.request', version: 1, from: '2026-09-15T00:00:00Z', to: '2026-09-16T00:00:00Z', map: { format: 'presence.map', version: 1, places: MAP.places }, ...extra })), async () => rows(p.observations));
   const [mail, page] = (await ask({ mail: true })).items; assert.deepEqual([mail.kind, mail.title, mail.who], ['mail', 'Re: the lease', 'Nell Arden']); assert.ok(mail.gist.includes('three years') && mail.gist.length <= 400); assert.ok(guessed(mail).includes('p-harbor')); assert.equal(page.gist, 'Two deck ovens for a small bakery');
+  const web = play(person([PAGE('09:00', 'Re: the lease - part 2 - me@home.example - Gmail', 'https://mail.google.com/mail/u/0', 'From: Nell Arden <nell@rents.example>', 'Three years'), PAGE('09:05', ` - ${'!@'.repeat(400)}`, 'https://mail.google.com/mail/u/0', 'Nothing here to read'), AWAY('09:10')])), t = Date.now();
+  assert.equal(publish(workRecord(rows(web.observations)), { mail: true }).items[0].title, 'Re: the lease - part 2'); assert.ok(Date.now() - t < 1000);
   for (const no of [{}, { mail: false }, { mail: 'yes' }]) { const [m] = (await ask(no)).items; assert.deepEqual([m.kind, m.links], ['private', []]); assert.ok(!/Nell|lease|Rent/.test(JSON.stringify(m))); }
 });
 test('what is kept for matching is not handed over', () => {
