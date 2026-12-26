@@ -2,3 +2,4 @@ export { workRecord, publish, summary, QUIET_APPS, QUIET_SITES } from './record.
 export { connect, KINDS } from './links.js';
 export { openCapture } from './reader.js';
 export { DocumentTrail } from './changes.js';
+export { readRequest, answer, RequestError } from './request.js';

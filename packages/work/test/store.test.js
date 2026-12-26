@@ -1,6 +1,6 @@
 /** Through a real store, its gate and the reference server: what the person hid was never there to leave out. */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,4 +76,16 @@ test('the command prints the record, or the summary alone', async (t) => {
   const short = run('--summary');
   assert.equal(short.format, 'presence.work.summary');
   assert.ok(short.items.some((i) => i.links.some((l) => l.name === 'Harbor Bakery')));
+});
+
+test('a request answers on stdout, and what goes wrong is one line with no word from the screen', async (t) => {
+  const { args } = await fixture(t, play(person).observations, { exclude: 'Moth Bank' });
+  const ask = (input, server = [process.execPath, ...args]) => spawnSync(process.execPath, [here('../bin/work.js'), '--request', '--', ...server], { encoding: 'utf8', input });
+  const request = { format: 'presence.work.request', version: 1, from: '2026-09-15T08:00:00Z', to: '2026-09-15T11:00:00Z', map: { format: 'presence.map', version: 1, ...MAP } };
+  const first = ask(JSON.stringify(request)); assert.equal(first.status, 0); assert.equal(first.stderr, '');
+  const plan = JSON.parse(first.stdout).items.find((i) => i.kind === 'document'); assert.deepEqual(plan.links.map((l) => [l.id, l.state, l.by]), [['p', 'sure', 'name']]);
+  const second = ask(JSON.stringify({ ...request, hands: { [plan.id]: { no: ['p'] } } })); assert.deepEqual(JSON.parse(second.stdout).items.find((i) => i.id === plan.id).links, []);
+  for (const r of [ask('MARK'), ask(JSON.stringify(request), [process.execPath, '-e', "console.error('MARKSERVER'); process.exit(3)"]), ask(JSON.stringify(request), ['/nowhere/MARKSERVER']), ask(JSON.stringify(request), [process.execPath, '-e', "console.log('MARK not json')"])]) {
+    assert.notEqual(r.status, 0); assert.equal(r.stdout, ''); assert.match(r.stderr, /^[^\n]+\n$/); assert.doesNotMatch(r.stderr, /MARK/);
+  }
 });
