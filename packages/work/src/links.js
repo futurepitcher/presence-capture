@@ -7,8 +7,9 @@
  *   2. a place's whole name in a title, on a folder or at the top: sure;
  *   3. a folder or an address they tied to a place: sure, unless a title names another;
  *   4. nothing sure: the best guess there is, from a name further down, shared words, what it is kept beside, or what was
- *      open around it, all weighed together;
+ *      open around it, all weighed together, and any other place with nearly as much reason;
  *   5. no place at all: the nearest domain, as a guess, where the words give a reason for one.
+ * One thing can be about several places at once, and none of its tags stands above another.
  * It never makes a new place. A new curiosity is suggested, and added only by the person. Domains, goals and spaces follow
  * from the project. Every tag says why, and points at what it was read from.
  */
@@ -32,7 +33,7 @@ const under = (address, home) => {
   const a = norm(address), h = norm(home); return h !== '' && (a === h || a.startsWith(`${h}/`));
 };
 
-/** One of these at most is guessed, and one of those: a thing is rarely about two projects. */
+/** What a thing can be about. It can be about several at once, each as much as the others. */
 const PLACE = ['project', 'goal', 'space'], INTEREST = ['skill', 'curiosity'];
 /** Above this, a guess stands on words of its own. Below it, it is only the best there is. */
 const FLOOR = { place: 2, interest: 1.75 };
@@ -40,12 +41,17 @@ const FLOOR = { place: 2, interest: 1.75 };
 const OWN = 6, AROUND = 5, BESIDE = 1, FAINT = 0.1, LEAN = 0.25, ROUNDS = 5;
 /** A crowded place counts less for each thing already in it, and neighbours that disagree count less than ones that agree. */
 const CROWD = 0.4, AGREE = 0.6;
+/**
+ * A thing gets this many guesses at most. Another place its own words name needs this much of the best one's reason. One
+ * they only touch on needs WEAK, from everything together. A thing nothing says plainly about gets its one best guess.
+ */
+const MOST = 3, NEARLY = 0.4, WEAK = 0.4;
 
 /**
  * @param {ReturnType<import('./record.js').workRecord>} record
  * @param {{places: {id: string, kind: string, name: string, also?: string[], about?: string, in?: string[], homes?: string[]}[]}} map
  * @param {{hands?: Record<string, {yes?: string[], no?: string[]}>, choices?: Record<string, string[] | null>}} [options]
- *   hands: what the person put on or took off an item, by item id. Its other tags stay.
+ *   hands: what the person put on or took off an item, by item id: as many as they like. Its other tags stay.
  *   choices: everything an item belongs to, by item id, in place of what would be found: place ids, or null for none.
  */
 export function connect(record, map, { hands = {}, choices = {} } = {}) {
@@ -54,8 +60,8 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
   const byId = new Map(all.map((p) => [p.id, p]));
   const up = (p, out = []) => { for (const id of p.in ?? []) { const q = byId.get(id); if (q && q !== p && !out.includes(q)) { out.push(q); up(q, out); } } return out; };
   const names = (p) => [p.name, ...(p.also ?? [])];
-  // A one-word name made of an everyday word ("Home") claims half the web, so it needs a second reason.
-  const strong = (n) => telling(n).length >= 2 || (wordsOf(n).length === 1 && telling(n).length === 1 && n.length >= 5);
+  // A one-word name made of an everyday word ("Home") claims half the web, so it needs a second reason. A number makes one its own ("Nan's 80th").
+  const strong = (n) => telling(n).length >= 2 || (telling(n).length === 1 && /\d/.test(n)) || (wordsOf(n).length === 1 && telling(n).length === 1 && n.length >= 5);
   const about = new Map(all.map((p) => [p.id, new Set(telling(`${names(p).join(' ')} ${p.about ?? ''}`))]));
   const share = new Map(); for (const p of all) if (p.kind !== 'domain') for (const w of about.get(p.id)) share.set(`${p.kind}\0${w}`, (share.get(`${p.kind}\0${w}`) ?? 0) + 1);
   const chosen = (it) => Object.hasOwn(choices, it.id), said = (it) => (Object.hasOwn(hands, it.id) ? hands[it.id] ?? {} : {});
@@ -83,8 +89,9 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
   const weighed = new Map(record.items.map((it) => [it.id, it.kind === 'private' || chosen(it) ? [] : weigh(it)]));
   const evidence = around();
   const faint = new Set(); // tagged only for want of anything better: still free to be a new subject
+  const leads = new Map(record.items.map((it) => [it.id, []])); // what each is plainly about, to tell one stretch of work from another
   const items = record.items.map((it) => {
-    if (it.kind === 'private') return { ...it, links: [] };
+    if (it.kind === 'private') return { ...it, links: [], lead: [] };
     const found = first.get(it.id), src = it.sources[0] ?? null;
     const add = (p, state, by, why, evidence) => { if (!found.has(p.id) && !no(it, p.id)) found.set(p.id, link(p, state, by, why, evidence)); };
     if (!chosen(it)) {
@@ -94,12 +101,13 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
     // Upward from what is there: a task's project; a project's goal, space and domain.
     for (const l of [...found.values()].sort((a, b) => (a.state === 'sure' ? 0 : 1) - (b.state === 'sure' ? 0 : 1))) for (const q of up(byId.get(l.id))) {
       const had = found.get(q.id); if (no(it, q.id) || (had && (had.state === 'sure' || l.state === 'guess'))) continue;
-      if (q.kind === 'project' && [...found.values()].some((x) => x.kind === 'project' && x.id !== q.id && x.state === 'sure')) continue;
+      if (q.kind === 'project' && l.state === 'guess' && [...found.values()].some((x) => x.kind === 'project' && x.id !== q.id && x.state === 'sure')) continue;
       found.set(q.id, link(q, l.state, 'through', `through ${l.name}`, l.evidence));
     }
     if (!chosen(it) && !found.size && it.kind !== 'app') { const d = nearest(it); if (d) { faint.add(it.id); add(d.p, 'guess', 'words', 'its words lean that way', { capture: src, words: d.hit.slice(0, 5).join(', ') }); } }
     const quiet = OTHERS.includes(it.kind), links = order([...found.values()]);
-    return { ...it, links: quiet ? links.map((l) => ({ ...l, evidence: l.evidence && { ...l.evidence, words: null } })) : links };
+    const plain = [...first.get(it.id).values()].filter((l) => l.state === 'sure' && l.by !== 'through' && l.kind !== 'domain' && l.kind !== 'task').map((l) => l.id);
+    return { ...it, lead: plain.length ? plain : leads.get(it.id), links: quiet ? links.map((l) => ({ ...l, evidence: l.evidence && { ...l.evidence, words: null } })) : links };
   });
   return { ...record, items, suggestions: suggest(items, faint) };
 
@@ -126,16 +134,17 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
       const named = [...found.values()].some((l) => l.kind === kind && l.by === 'name' && l.why === 'its name is in the title' && !ps.some((p) => p.id === l.id));
       for (const p of ps) if (!found.has(p.id) || found.get(p.id).by === 'name') put(p, named ? 'guess' : 'sure', 'home', 'you tied this address to it', { capture: src, words: h });
     }
-    // Two projects named inside one thing: not clear which, so the one named most is a guess.
-    const known = [...found.values()].some((l) => l.kind === 'project'), left = down.filter(({ p }) => !found.has(p.id) && !no(it, p.id)).sort((a, b) => b.top - a.top || b.n - a.n);
-    if (left.length && !known) put(left[0].p, left[0].top && left.length === 1 ? 'sure' : 'guess', left[0].top && left.length === 1 ? 'name' : 'mention', it.kind === 'document' ? 'its name is in the document' : 'its name is on the page', { capture: src, words: left[0].m });
+    // Named at the top, each of them is what this is about. Named only further down, the one named most may be.
+    const known = [...found.values()].some((l) => l.kind === 'project'), left = down.filter(({ p }) => !found.has(p.id) && !no(it, p.id)).sort((a, b) => b.top - a.top || b.n - a.n), top = left.filter((x) => x.top);
+    const place_ = it.kind === 'document' ? 'its name is in the document' : 'its name is on the page';
+    if (!known) for (const x of top.length ? top.slice(0, MOST) : left.slice(0, 1)) put(x.p, x.top && left.length === 1 ? 'sure' : 'guess', x.top && left.length === 1 ? 'name' : 'mention', place_, { capture: src, words: x.m });
     return found;
   }
 
   /** Every place it shares a word with, the best first. */
   function weigh(it) {
     const w = words.get(it.id), has = (x) => w.title.has(x) || w.body.has(x);
-    return all.filter((p) => (PLACE.includes(p.kind) || INTEREST.includes(p.kind)) && !no(it, p.id)).map((p) => {
+    return all.filter((p) => (PLACE.includes(p.kind) || INTEREST.includes(p.kind))).map((p) => {
       // A word of its name counts double; so does one in the title. A word many places share, or many items hold, counts little.
       const own = new Set(names(p).flatMap(telling)); let n = 0; const hit = [];
       for (const x of about.get(p.id)) if (has(x)) {
@@ -153,20 +162,35 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
 
   function guess(it, found, add, src) {
     if (it.kind === 'app') return;
-    const has = (kinds, state) => [...found.values()].some((l) => kinds.includes(l.kind) && (!state || l.state === state));
+    // A yes from the person adds to a thing's tags. It doesn't take the others off, and after it no new ones are looked for.
+    const told = (said(it).yes ?? []).some((id) => byId.has(id)), known = [...found.values()].filter((l) => l.by !== 'hand');
+    const has = (kinds, state) => known.some((l) => kinds.includes(l.kind) && (!state || l.state === state));
     const settled = it.kind === 'page' && has(INTEREST, 'sure'); // a lesson they tied to a skill is about that
-    const list = [...(evidence.get(it.id) ?? [])].map(([id, r]) => ({ p: byId.get(id), ...r, n: r.words + r.beside + r.around })).filter((x) => !found.has(x.p.id) && !no(it, x.p.id)).sort((x, y) => y.n - x.n);
-    const place = list.find((x) => PLACE.includes(x.p.kind)), interest = list.find((x) => INTEREST.includes(x.p.kind));
-    const say = (x) => {
+    const list = [...(evidence.get(it.id) ?? [])].map(([id, r]) => ({ p: byId.get(id), ...r, n: r.words + r.beside + r.around })).filter((x) => !known.some((l) => l.id === x.p.id) && (told || !no(it, x.p.id))).sort((x, y) => y.n - x.n);
+    const say = (x, clearly) => {
+      if (clearly) leads.get(it.id).push(x.p.id);
       const top = x.words >= x.beside && x.words >= x.around ? 'words' : x.beside >= x.around ? 'beside' : 'around';
       const why = { words: 'it shares words with it', beside: it.address?.startsWith('file:') ? 'other things in its folder are about it' : 'other pages of this site are about it', around: 'you opened it while working on it' }[top];
       add(x.p, 'guess', top, why, { capture: src, words: x.hit?.slice(0, 5).join(', ') || null });
     };
-    if (has(PLACE) || settled) { if (interest?.firm && !has(INTEREST)) say(interest); return; }
-    // Words for a part of life and nothing more: that part of life, and not a project in it.
-    const [first_] = list; if (!first_ || (first_.lean && first_.words > first_.beside + first_.around)) { if (!has(INTEREST)) faint.add(it.id); return; }
-    say(first_); if (!first_.firm) faint.add(it.id);
-    const other = PLACE.includes(first_.p.kind) ? interest : place; if (other?.firm && !has(INTEREST)) say(other);
+    const picked = known.filter((l) => PLACE.includes(l.kind) || INTEREST.includes(l.kind)).map((l) => byId.get(l.id));
+    const apart = (p) => picked.every((q) => q !== p && !up(q).includes(p) && !up(p).includes(q));
+    const [best] = list;
+    if (!picked.length) {
+      // Words for a part of life and nothing more: that part of life, and not a project in it.
+      if (!best || (best.lean && best.words > best.beside + best.around)) { faint.add(it.id); return; }
+      if (!best.firm) faint.add(it.id);
+      say(best, true); picked.push(best.p);
+    }
+    const bar = known.length ? OWN / 2 : best?.n ?? 0;
+    for (const x of list) {
+      if (picked.length >= MOST) break;
+      if (!apart(x.p) || (x.lean && x.words > x.beside + x.around)) continue;
+      const own = x.firm && x.words >= x.beside + x.around;
+      // What says plainly what it is about takes another place only where it shares a word with that one too.
+      const clear = known.length || best.firm;
+      if (own ? x.n >= bar * NEARLY : !settled && clear && x.words > 0 && !x.lean && x.n >= WEAK) { say(x, own); picked.push(x.p); }
+    }
   }
 
   /**
@@ -184,7 +208,7 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
       own.set(it.id, alone(it));
     }
     const mates = new Map(); for (const it of record.items) for (const g of where.get(it.id)) mates.set(g, [...(mates.get(g) ?? []), it.id]);
-    let now = new Map(record.items.map((it) => [it.id, fixed.get(it.id) ?? whole(new Map([...own.get(it.id)].map(([k, x]) => [k, x.v * (x.firm ? OWN : 1)])))])), parts = new Map();
+    let now = new Map(record.items.map((it) => [it.id, fixed.get(it.id) ?? whole(new Map([...own.get(it.id)].filter(([k]) => !no(it, k)).map(([k, x]) => [k, x.v * (x.firm ? OWN : 1)])))])), parts = new Map();
     for (let r = 0; r < ROUNDS; r++) {
       // A big project is near everything. What says something is being nearer to it than usual.
       const mass = new Map(); for (const m of now.values()) for (const [id, x] of m) mass.set(id, (mass.get(id) ?? 0) + x);
@@ -199,9 +223,8 @@ export function connect(record, map, { hands = {}, choices = {} } = {}) {
         // Neighbours that agree say a lot, and a mixed lot of them says little.
         let n = 0, squares = 0; for (const x of m.values()) { n += x.around; squares += x.around ** 2; }
         for (const x of m.values()) x.around *= AROUND * (n ? squares / n ** 2 : 0) ** AGREE;
-        for (const id of [...m.keys()]) if (no(it, id)) m.delete(id);
         parts.set(it.id, m);
-        next.set(it.id, fixed.get(it.id) ?? whole(new Map([...m].map(([k, x]) => [k, x.words + x.beside + x.around]))));
+        next.set(it.id, fixed.get(it.id) ?? whole(new Map([...m].filter(([k]) => !no(it, k)).map(([k, x]) => [k, x.words + x.beside + x.around]))));
       }
       now = next;
     }

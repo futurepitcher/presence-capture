@@ -201,7 +201,7 @@ const from_ = (lines) => /^from: ?([^<\n]+)/im.exec(lines.join('\n'))?.[1].trim(
  * @param {{gist?: boolean, mail?: boolean}} [options]
  *   gist: with some of the words of each document and page. mail: with the subject, the name, some of the words and the promises of mail, messages and conversations too.
  */
-export const publish = (record, { gist = false, mail = false } = {}) => ({ ...record, items: record.items.map(({ words, looks, thread, newest, promises, ...i }) => {
+export const publish = (record, { gist = false, mail = false } = {}) => ({ ...record, items: record.items.map(({ words, looks, lead, thread, newest, promises, ...i }) => {
   if (i.kind === 'mail' || i.kind === 'message') return mail ? { ...i, title: thread && subjectOf(thread), who: i.kind === 'mail' ? from_(words) : thread, gist: gistOf(newest, true), ...(promises && { promises }) } : i;
   if (i.kind === 'conversation') return mail ? { ...i, gist: gistOf(newest, true), ...(promises && { promises }) } : i;
   return gist && i.kind !== 'app' && i.kind !== 'private' ? { ...i, gist: gistOf(words, false) } : i;
