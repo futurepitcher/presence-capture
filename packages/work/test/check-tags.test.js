@@ -17,7 +17,7 @@ test('the page is for the person alone, what is printed is counts, and a correct
     r = run('page', 'mail'); assert.equal(data().items.length, 3); assert.ok(!/SECRETSUBJECT|SECRETMAIL/.test(page())); assert.ok(data().items.some((i) => i.what === 'Mail (a mail or a chat)'));
     const [, sheet] = data().items.sort((a, b) => a.at.localeCompare(b.at)); assert.equal(sheet.tags[0].id, 'p-harbor');
     writeFileSync(join(dir, 'answers.json'), JSON.stringify({ truth: { [data().items.find((i) => /PLAN/.test(i.what)).id]: ['p-harbor'], [sheet.id]: ['p-tax'] }, edits: { right: 0, wrong: 0, missed: 0 } }));
-    r = run('score', 'mail'); assert.equal(r.status, 0); assert.match(r.stdout, /tags: '1 of 2 right'/); assert.match(r.stdout, /corrections: 1/); assert.match(r.stdout, /othersAfter: '1 of 1 right'/); assert.ok(!/SECRET/.test(r.stdout + r.stderr));
+    r = run('score', 'mail'); assert.equal(r.status, 0); assert.match(r.stdout, /tags: '1 of 2 right, 1 with every place'/); assert.match(r.stdout, /corrections: 1/); assert.match(r.stdout, /othersAfter: '1 of 1 right, 1 with every place'/); assert.ok(!/SECRET/.test(r.stdout + r.stderr));
     r = run('page', 'mail', "console.log('SECRETODD'); console.error('SECRETERR')"); assert.equal(r.status, 1); assert.ok(!/SECRET/.test(r.stdout + r.stderr));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

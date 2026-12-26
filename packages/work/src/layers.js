@@ -36,34 +36,35 @@ export function doingOf(it) {
   return 'reading';
 }
 
-/** The one place it is most about: a project before a goal, sure before a guess. */
+/** The places it is about, each as much as the others. */
 const MAIN = ['project', 'skill', 'curiosity', 'goal', 'space'];
-export const mainOf = (it) => { const ls = it.links.filter((l) => l.by !== 'through' && MAIN.includes(l.kind)); return ls.sort((a, b) => (a.state === b.state ? 0 : a.state === 'sure' ? -1 : 1) || MAIN.indexOf(a.kind) - MAIN.indexOf(b.kind))[0] ?? null; };
+export const aboutOf = (it) => it.links.filter((l) => l.by !== 'through' && MAIN.includes(l.kind));
 
 /** Working on it, looked up for something else, or other. */
 export function partOf(it, doing) {
-  const main = mainOf(it); if (!main || doing === null) return null;
+  const about = aboutOf(it); if (!about.length || doing === null) return null;
   if (doing === 'writing') return 'working';
-  if (doing === 'listening' || main.kind === 'skill' || main.kind === 'curiosity') return 'other';
+  if (doing === 'listening' || about.every((l) => l.kind === 'skill' || l.kind === 'curiosity')) return 'other';
   return doing === 'talking' || doing === 'meeting' ? 'working' : 'lookup';
 }
 
 const MIN = 60_000, BREAK = 5 * MIN, STEADY = 15 * MIN, MOSTLY = 0.8, BUSY = 10 * MIN, TURNS = 4;
 /**
  * Stretches as someone would tell them. Steady: a quarter of an hour or more, at least four fifths of it on one place,
- * whatever windows it took. Switching: ten minutes or more, going back and forth between places. The rest is neither.
+ * whatever windows it took. A thing about two places counts for a stretch on either. Switching: ten minutes or more, going
+ * back and forth between places. The rest is neither.
  */
 export function focusOf(items) {
-  const looks = items.filter((i) => i.kind !== 'private').flatMap((i) => { const m = mainOf(i)?.id ?? i.id; return i.looks.map((l) => ({ at: m, thing: i.id, from: Date.parse(l.from), to: Date.parse(l.to) })); }).filter((l) => l.to > l.from).sort((a, b) => a.from - b.from);
+  const looks = items.filter((i) => i.kind !== 'private').flatMap((i) => { const at = i.lead?.length ? i.lead : [i.id]; return i.looks.map((l) => ({ at, thing: i.id, from: Date.parse(l.from), to: Date.parse(l.to) })); }).filter((l) => l.to > l.from).sort((a, b) => a.from - b.from);
   const out = [], sessions = [];
   for (const l of looks) { const s = sessions.at(-1); if (s && l.from - s.at(-1).to < BREAK) s.push(l); else sessions.push([l]); }
   const say = (part, state, place) => out.push({ from: new Date(part[0].from).toISOString(), to: new Date(part.at(-1).to).toISOString(), minutes: Math.round((part.at(-1).to - part[0].from) / 6000) / 10, state, place, switches: part.filter((l, i) => i && l.thing !== part[i - 1].thing).length });
   const split = (s) => {
     // The longest run that is mostly one place, starting and ending on it.
     let best = null;
-    for (let i = 0; i < s.length; i++) { let own = 0; for (let j = i; j < s.length; j++) { if (s[j].at !== s[i].at) continue; own += s[j].to - s[j].from; const all = s[j].to - s[i].from; if (all >= STEADY && own >= all * MOSTLY && (!best || all > best.all)) best = { i, j, all }; } }
-    if (best) { if (best.i) split(s.slice(0, best.i)); say(s.slice(best.i, best.j + 1), 'steady', s[best.i].at); if (best.j + 1 < s.length) split(s.slice(best.j + 1)); return; }
-    const all = s.at(-1).to - s[0].from, turns = s.filter((l, i) => i && l.at !== s[i - 1].at).length;
+    for (let i = 0; i < s.length; i++) for (const place of s[i].at) { let own = 0; for (let j = i; j < s.length; j++) { if (!s[j].at.includes(place)) continue; own += s[j].to - s[j].from; const all = s[j].to - s[i].from; if (all >= STEADY && own >= all * MOSTLY && (!best || all > best.all || (all === best.all && own > best.own))) best = { i, j, all, own, place }; } }
+    if (best) { if (best.i) split(s.slice(0, best.i)); say(s.slice(best.i, best.j + 1), 'steady', best.place); if (best.j + 1 < s.length) split(s.slice(best.j + 1)); return; }
+    const all = s.at(-1).to - s[0].from, turns = s.filter((l, i) => i && !l.at.some((x) => s[i - 1].at.includes(x))).length;
     if (all >= BUSY && turns >= Math.max(TURNS, all / BUSY * 2)) say(s, 'switching', null);
   };
   for (const s of sessions) split(s);

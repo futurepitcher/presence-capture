@@ -128,5 +128,20 @@ test('an app that asks for mail gets the subject, one name and a few words, and 
   for (const no of [{}, { mail: false }, { mail: 'yes' }]) { const [m] = (await ask(no)).items; assert.deepEqual([m.kind, m.links], ['private', []]); assert.ok(!/Nell|lease|Rent/.test(JSON.stringify(m))); }
 });
 test('what is kept for matching is not handed over', () => {
-  const out = publish(make([BAKE('09:00'), AWAY('09:20')], PLAN, MAP)); for (const k of ['words', 'looks', 'thread', 'newest', 'gist', 'who']) assert.ok(!(k in out.items[0]));
+  const out = publish(make([BAKE('09:00'), AWAY('09:20')], PLAN, MAP)); for (const k of ['words', 'looks', 'lead', 'thread', 'newest', 'gist', 'who']) assert.ok(!(k in out.items[0]));
+});
+const TWO = { places: [{ id: 'p-wood', kind: 'project', name: 'Woodwork', about: 'boxes, varnish, dovetail' }, { id: 'p-nan', kind: 'project', name: "Nan's 80th", about: 'party, cake, guests, present' }, { id: 'c-moss', kind: 'curiosity', name: 'Mosses' }] };
+const GIFT = PAGE('09:00', 'A box as a present', 'https://wood.example/gift', 'Pick a varnish for the box', 'Cut each dovetail by hand', 'A present for a party of guests');
+test('one thing can be about several places, each as much as the other', () => {
+  const [gift] = make([GIFT, AWAY('09:10')], {}, TWO).items; assert.deepEqual(guessed(gift, 'project').sort(), ['p-nan', 'p-wood']);
+  const [named] = make([PAGE('09:00', "Woodwork for Nan's 80th", 'https://wood.example/b', 'Some ideas'), AWAY('09:10')], {}, TWO).items; assert.deepEqual(sure(named, 'project').sort(), ['p-nan', 'p-wood']);
+});
+test('a yes adds to its tags, several at once, and only a no takes one off', () => {
+  const [gift] = make([GIFT, AWAY('09:10')], {}, TWO).items, ids = (hand) => make([GIFT, AWAY('09:10')], {}, TWO, { hands: { [gift.id]: hand } }).items[0].links.map((l) => `${l.id} ${l.state}`).sort();
+  assert.deepEqual(ids({ yes: ['p-nan', 'p-wood'] }), ['p-nan sure', 'p-wood sure']); assert.deepEqual(ids({ yes: ['c-moss'] }), ['c-moss sure', 'p-nan guess', 'p-wood guess']);
+  assert.deepEqual(ids({ yes: ['p-wood'] }), ['p-nan guess', 'p-wood sure']); assert.deepEqual(ids({ yes: ['p-wood'], no: ['p-nan'] }), ['p-wood sure']);
+});
+test('a folder tied to two places puts what is in it in both', () => {
+  const at = 'https://wood.example/gifts', map = { places: TWO.places.map((p) => (p.kind === 'project' ? { ...p, homes: [at] } : p)) };
+  assert.deepEqual(sure(make([PAGE('09:00', 'Untitled', `${at}/1`, 'Nothing much'), AWAY('09:10')], {}, map).items[0], 'project').sort(), ['p-nan', 'p-wood']);
 });
