@@ -146,7 +146,7 @@ export function workRecord(rows, { from, to, quietApps = QUIET_APPS, quietSites 
       it.lastAt = c.at;
       if (focus.part && !it.title) it.title = lines[0]?.slice(0, 80) ?? null;
       it.trail.look({ at: c.at, text: c.content, id: c.id, ocr: c.extraction === 'ocr' });
-      it.texts.push({ at: c.at, id: c.id, lines });
+      it.texts.push({ at: c.at, id: c.id, lines, rows: rowsOf(c.content) });
     }
   }
 
@@ -173,6 +173,7 @@ export function workRecord(rows, { from, to, quietApps = QUIET_APPS, quietSites 
       reading: it.kind === 'page' ? { visits: it.stretches.length, lines_seen: seen.length, words_seen: seen.reduce((n, l) => n + l.split(' ').length, 0) } : null,
       links: [], sources: [...new Set(it.sources)],
       words: seen, looks: it.looks,    // for matching only: `publish` leaves them out
+      shown: shownOf(it.texts, list, sent || it.kind === 'conversation'),
       thread: sent ? thread : null, newest: sent || it.kind === 'conversation' ? (it.texts.at(-1)?.lines ?? []).filter((l) => !list?.has(l)) : null,
     });
   }
@@ -185,6 +186,11 @@ export function workRecord(rows, { from, to, quietApps = QUIET_APPS, quietSites 
   return { format: 'presence.work', version: 1, from: from ?? caps[0]?.at ?? null, to: to ?? caps.at(-1)?.at ?? null, items: out, suggestions: [] };
 }
 
+const tidy = (s) => s.replace(/\s+/g, ' ').trim();
+/** A screen's lines, each cut where a wide gap or a tab sets columns apart. */
+const rowsOf = (text) => String(text ?? '').split(/\r?\n/).slice(0, 500).map((l) => l.slice(0, 2000).split(/\t| {3,}/).map(tidy).filter(Boolean)).filter((r) => r.length);
+/** Every line it showed, once each and in order, clocks and all: a mail's own time is one. A row of columns in a mail or chat window is a menu or the list. */
+const shownOf = (texts, list, talk) => { const out = new Set(); for (const t of texts) { for (const r of t.rows) if (!list?.has(r.join(' ')) && !(talk && r.length > 2)) for (const l of r) out.add(l); if (out.size > 400) break; } return [...out]; };
 const GIST = 400;
 /** Some of a thing's own words, for an app on this computer that matches by meaning: whole lines, the first of a page, the newest of a chat. */
 const gistOf = (lines, newest) => {
@@ -201,7 +207,7 @@ const from_ = (lines) => /^from: ?([^<\n]+)/im.exec(lines.join('\n'))?.[1].trim(
  * @param {{gist?: boolean, mail?: boolean}} [options]
  *   gist: with some of the words of each document and page. mail: with the subject, the name, some of the words and the promises of mail, messages and conversations too.
  */
-export const publish = (record, { gist = false, mail = false } = {}) => ({ ...record, items: record.items.map(({ words, looks, lead, thread, newest, promises, ...i }) => {
+export const publish = (record, { gist = false, mail = false } = {}) => ({ ...record, items: record.items.map(({ words, looks, shown, lead, thread, newest, promises, ...i }) => {
   if (i.kind === 'mail' || i.kind === 'message') return mail ? { ...i, title: thread && subjectOf(thread), who: i.kind === 'mail' ? from_(words) : thread, gist: gistOf(newest, true), ...(promises && { promises }) } : i;
   if (i.kind === 'conversation') return mail ? { ...i, gist: gistOf(newest, true), ...(promises && { promises }) } : i;
   return gist && i.kind !== 'app' && i.kind !== 'private' ? { ...i, gist: gistOf(words, false) } : i;

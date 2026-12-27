@@ -3,6 +3,10 @@
  * each thing belong to? JSON in, JSON out, and nothing kept. The answer holds words from the screen, so it is for the
  * app that asked, on this computer. FORMAT.md has both shapes.
  */
+import { lstatSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { five } from './five.js';
 import { layers } from './layers.js';
 import { connect, KINDS } from './links.js';
 import { publish, workRecord } from './record.js';
@@ -31,10 +35,22 @@ export function readRequest(text) {
   const places = r.map.places.filter((p) => object(p) && typeof p.id === 'string' && p.id !== '' && KINDS.includes(p.kind) && typeof p.name === 'string' && p.name.trim() !== '')
     .map((p) => ({ id: p.id, kind: p.kind, name: p.name, also: strings(p.also), about: typeof p.about === 'string' ? p.about : '', in: strings(p.in), homes: strings(p.homes) }));
   const hands = Object.entries(r.hands ?? {}); must(hands.length <= MOST_HANDS, 'too many hands');
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), mail: r.mail === true, map: { places }, hands: Object.fromEntries(hands.filter(([, h]) => object(h)).map(([id, h]) => [id, { yes: strings(h.yes), no: strings(h.no) }])) };
+  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), mail: r.mail === true, five: r.five === true, files: r.five === true && r.files === true, map: { places }, hands: Object.fromEntries(hands.filter(([, h]) => object(h)).map(([id, h]) => [id, { yes: strings(h.yes), no: strings(h.no) }])) };
 }
 
-/** @param {ReturnType<typeof readRequest>} request @param {(from: string, to: string) => Promise<object[]>} rows */
-export async function answer({ from, to, mail = false, map, hands }, rows) {
-  return publish(layers(connect(workRecord(await rows(from, to), { from, to, messages: mail }), map, { hands })), { gist: true, mail });
+/**
+ * When a file in the record was made, from this disk: its date and nothing else. Only inside the person's own home folder,
+ * which Capture writes as /Users/[USER], and never by following a link. Null when it is gone or the date isn't kept.
+ */
+export function bornAt(address, home = homedir()) {
+  const m = /^file:\/\/(?:localhost)?\/Users\/(?:\[USER\]|%5BUSER%5D)\/(.+)$/i.exec(address); if (!m) return null;
+  let path; try { path = decodeURIComponent(m[1]); } catch { return null; }
+  if (path.includes('\0') || path.split('/').includes('..')) return null;
+  try { const s = lstatSync(join(home, path)), at = s.birthtimeMs; return !s.isSymbolicLink() && at > 0 ? at : null; } catch { return null; }
+}
+
+/** @param {ReturnType<typeof readRequest>} request @param {(from: string, to: string) => Promise<object[]>} rows @param {(address: string) => number | null} [born] */
+export async function answer({ from, to, mail = false, five: facts = false, files = false, map, hands }, rows, born = bornAt) {
+  const record = layers(connect(workRecord(await rows(from, to), { from, to, messages: mail }), map, { hands }));
+  return publish(facts ? five(record, { mail, born: files ? born : null }) : record, { gist: true, mail });
 }
