@@ -30,7 +30,7 @@ const ME = /^(?:me|you|myself|all|everyone|both|team|folks)$/i, LEAD = /^(?:ask|
 
 /** A name as it stands, without what an app adds to it; null when it isn't somebody's. */
 function nameOf(s, { single = false, run = false } = {}) {
-  let t = String(s ?? '').replace(/<[^>]*>|\([^)]*\)|"/g, ' ').replace(/\s+/g, ' ').trim().replace(/[,.;:]+$/, '').replace(/ (?:accepted|declined|maybe|tentative|organi[sz]er|host|online|away)$/i, '').replace(/['’]s$/, '');
+  let t = String(s ?? '').replace(/<[^<>]*>|\([^()]*\)|"/g, ' ').replace(/\s+/g, ' ').trim().replace(/[,.;:]+$/, '').replace(/ (?:accepted|declined|maybe|tentative|organi[sz]er|host|online|away)$/i, '').replace(/['’]s$/, '');
   for (let w = t.split(' '); run && w.length > 1 && LEAD.test(w[0]); w = t.split(' ')) t = w.slice(1).join(' ');
   t = t.replace(/ (?:cc|bcc|to|re)$/i, '');
   if (ME.test(t) || LEAD.test(t.split(' ')[0]) || /^the /i.test(t) || /['’]s /.test(t)) return null;
@@ -73,7 +73,7 @@ function whoOf(it, lines, type) {
     for (const f of ['to', 'cc']) put(listOf(field(f), one), 'to', 'sure');
     for (const l of own.slice(0, 10)) { const m = /^to ([^:]+)$/.exec(l); if (m && (/\bme\b/.test(m[1]) || allNames(m[1], one))) put(listOf(m[1], one), 'to', 'sure'); const c = u(`^(${NAME}) <[^>]*@`).exec(l); if (c) put([nameOf(c[1], one)], 'to', 'sure'); }
   } else if (TALK.includes(it.kind)) {
-    const head = title.replace(/ [-–|] .*$/, '').replace(/^\W+|\((?:DM|Channel)\).*$/g, '').trim(), withs = u(`\\bwith (${LIST})`, 'u').exec(title);
+    const head = title.split(/ [-–|] /, 1)[0].replace(/^\W+/, '').split(/\((?:DM|Channel)\)/, 1)[0].trim(), withs = u(`\\bwith (${LIST})`, 'u').exec(title);
     if (withs) put(listOf(withs[1], one), 'with', 'sure'); else if (!/^[#+\d]/.test(title)) put(allNames(head, one), 'with', 'sure');
     let inside = false;
     body.forEach((l, i) => {
@@ -172,7 +172,7 @@ function whatOf(it, lines) {
   const app = APPS.find(([r]) => r.test(it.app ?? ''))?.[1];
   if (it.kind === 'app') return app && app !== 'document' ? { type: app, format: null, state: 'sure' } : null;
   if (web) {
-    const at = it.address.replace(/[?#].*$/, '').replace(/^https?:\/\/(?:www\.|m\.)?/i, '').toLowerCase(), site = SITES.find(([r]) => r.test(at));
+    const at = it.address.split(/[?#]/, 1)[0].replace(/^https?:\/\/(?:www\.|m\.)?/i, '').toLowerCase(), site = SITES.find(([r]) => r.test(at));
     if (site) return { type: site[1], format: ENDINGS.get(format) === 'pdf' || (site[1] === 'code' && ENDINGS.get(format) === 'code') ? format : null, state: 'sure' };
     if (format && ENDINGS.get(format) !== 'code' && /\.[a-z0-9]+$/i.test(path)) return { type: ENDINGS.get(format), format, state: 'sure' };
     const all = `${title}\n${text}`, votes = SHOWS.map(([type, ...why]) => ({ type, n: why.reduce((n, [r, where, w = 1]) => n + (r.test(where === 'at' ? at : where === 'all' ? all : text) ? w : 0), 0) })).sort((a, b) => b.n - a.n), [best] = votes;

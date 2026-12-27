@@ -83,3 +83,9 @@ test('a file\'s date comes from the disk only when asked, inside the home folder
   await answer(readRequest(JSON.stringify({ ...REQUEST, five: true })), rows, born); await answer(readRequest(JSON.stringify({ ...REQUEST, files: true })), rows, born); assert.deepEqual(asked, []);
   assert.deepEqual((await answer(readRequest(JSON.stringify({ ...REQUEST, five: true, files: true })), rows, born)).items[0].five.when.made, { at: '2026-01-02T00:00:00.000Z', from: 'file' });
 });
+
+test('a screen made to be slow to read is not', () => {
+  const at = Date.now(), n = 60_000;
+  facts([{ ...SLACK, window: `${'(DM)'.repeat(n)}\n`, text: ['Hello'] }, { ...SLACK, window: `a${' - '.repeat(n)}\n`, text: ['Hello'] }, { ...SAFARI, window: 'Bricks', url: `https://bricks.example/${'#'.repeat(n)}\n`, text: ['Bricks'] }, { ...MAIL, window: 'Bricks', text: ['Nell Hart', 'Bricks', '2 October 2026 at 08:12', `To: ${'<'.repeat(n)}`, `Cc: ${'('.repeat(n)}`] }]);
+  assert.ok(Date.now() - at < 5000);
+});
