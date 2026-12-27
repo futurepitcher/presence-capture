@@ -1,0 +1,449 @@
+{
+ "format": "presence.cases",
+ "version": 1,
+ "about": "Inputs and the answers for ids, versions and which of two copies stands. Invented.",
+ "plain": [
+  {
+   "text": "  Nell   HART ",
+   "plain": "nell hart"
+  },
+  {
+   "text": "Fiancée",
+   "plain": "fiancee"
+  },
+  {
+   "text": "ÅSA",
+   "plain": "asa"
+  }
+ ],
+ "ids": {
+  "uuid5": [
+   {
+    "key": "a\nb",
+    "uuid": "60a15e33-cf97-5509-83f7-ead31f54c96e"
+   }
+  ],
+  "links": [
+   {
+    "from": "project:u-sale",
+    "role": "in",
+    "to": "space:u-bakery",
+    "id": "link:919de321-b9ce-550d-8f8a-ae73393a39d2"
+   },
+   {
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   {
+    "from": "event:53eccfd0-d2b7-5af8-b92e-7bfd12aab755",
+    "role": "with",
+    "name": "  Nell   HART ",
+    "id": "link:16753299-61b5-5119-b4b0-414b0485230b"
+   }
+  ]
+ },
+ "versions": [
+  {
+   "record": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-09T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 1,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "canonical": "{\"by\":\"you\",\"from\":\"item:k-glaze\",\"id\":\"link:37bf383d-b566-5ef6-82b6-ea2889500dbb\",\"kind\":\"link\",\"role\":\"about\",\"state\":\"no\",\"to\":\"curiosity:u-ceramics\"}",
+   "rev": "r_b96b725771b02eab"
+  },
+  {
+   "record": {
+    "id": "item:k-glaze",
+    "kind": "item",
+    "name": "Bowls with a rutile glaze",
+    "what": {
+     "type": "article",
+     "format": null,
+     "state": "sure"
+    },
+    "where": [
+     {
+      "kind": "digital",
+      "name": "Glazes",
+      "address": "https://clay.example/glazes/rutile",
+      "state": "sure"
+     }
+    ],
+    "when": {
+     "made": {
+      "at": "2026-12-03",
+      "from": "page"
+     },
+     "found": "2026-12-09T09:00:00Z",
+     "engaged": "2026-12-20T09:00:00Z"
+    },
+    "privacy": {
+     "hold": [
+      "name",
+      "where"
+     ]
+    },
+    "rev": {
+     "at": "2026-12-09T09:00:00Z",
+     "by": "rule",
+     "app": "capture",
+     "n": 1,
+     "id": "r_04281923a1dccfad"
+    }
+   },
+   "canonical": "{\"id\":\"item:k-glaze\",\"kind\":\"item\",\"name\":\"Bowls with a rutile glaze\",\"privacy\":{\"hold\":[\"name\",\"where\"]},\"what\":{\"format\":null,\"state\":\"sure\",\"type\":\"article\"},\"when\":{\"made\":{\"at\":\"2026-12-03\",\"from\":\"page\"}},\"where\":[{\"address\":\"https://clay.example/glazes/rutile\",\"kind\":\"digital\",\"name\":\"Glazes\",\"state\":\"sure\"}]}",
+   "rev": "r_04281923a1dccfad"
+  }
+ ],
+ "stands": [
+  {
+   "why": "The person's no beats a later machine",
+   "a": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-09T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 1,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "sure",
+    "by": "meaning",
+    "rev": {
+     "at": "2026-12-25T09:00:00Z",
+     "by": "model",
+     "app": "presence",
+     "n": 9,
+     "id": "r_64dd609227c96383"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "a"
+  },
+  {
+   "why": "The person took it back, and an old copy of the no doesn't undo that",
+   "a": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "open",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-26T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 2,
+     "id": "r_283a9fa2f963a9ef"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-09T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 1,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "a"
+  },
+  {
+   "why": "A machine that hadn't heard doesn't win over the take-back",
+   "a": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "open",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-26T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 2,
+     "id": "r_283a9fa2f963a9ef"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "sure",
+    "by": "meaning",
+    "rev": {
+     "at": "2026-12-25T09:00:00Z",
+     "by": "model",
+     "app": "presence",
+     "n": 9,
+     "id": "r_64dd609227c96383"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "a"
+  },
+  {
+   "why": "One that had heard may speak again",
+   "a": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "guess",
+    "by": "words",
+    "rev": {
+     "at": "2026-12-27T09:00:00Z",
+     "by": "rule",
+     "app": "presence",
+     "n": 3,
+     "word": 2,
+     "id": "r_3139d861d59ddbfd"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "open",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-26T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 2,
+     "id": "r_283a9fa2f963a9ef"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "a"
+  },
+  {
+   "why": "And still loses to the no it was told about",
+   "a": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "guess",
+    "by": "words",
+    "rev": {
+     "at": "2026-12-27T09:00:00Z",
+     "by": "rule",
+     "app": "presence",
+     "n": 3,
+     "word": 2,
+     "id": "r_3139d861d59ddbfd"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-28T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 3,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "b"
+  },
+  {
+   "why": "No time written down loses a tie",
+   "a": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "sure",
+    "by": "you",
+    "rev": {
+     "at": null,
+     "by": "you",
+     "app": "presence",
+     "n": 1,
+     "id": "r_7e1afc8243f89fd1"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-09T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 1,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "b"
+  },
+  {
+   "why": "The person's Forget is final",
+   "a": {
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb",
+    "kind": "forgotten",
+    "was": "link",
+    "at": "2026-12-03T09:00:00Z",
+    "reason": "person"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-09T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 1,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "a"
+  },
+  {
+   "why": "Aging out doesn't undo the person's choice",
+   "a": {
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb",
+    "kind": "forgotten",
+    "was": "link",
+    "at": "2026-12-03T09:00:00Z",
+    "reason": "age"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-09T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 1,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "b"
+  },
+  {
+   "why": "Aging out ends a machine's tag",
+   "a": {
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb",
+    "kind": "forgotten",
+    "was": "link",
+    "at": "2026-12-03T09:00:00Z",
+    "reason": "age"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "sure",
+    "by": "meaning",
+    "rev": {
+     "at": "2026-12-25T09:00:00Z",
+     "by": "model",
+     "app": "presence",
+     "n": 9,
+     "id": "r_64dd609227c96383"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "a"
+  },
+  {
+   "why": "Of two edits by the person, the one that follows more wins",
+   "a": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "sure",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-02T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 3,
+     "id": "r_7e1afc8243f89fd1"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "b": {
+    "kind": "link",
+    "from": "item:k-glaze",
+    "role": "about",
+    "to": "curiosity:u-ceramics",
+    "state": "no",
+    "by": "you",
+    "rev": {
+     "at": "2026-12-08T09:00:00Z",
+     "by": "you",
+     "app": "presence",
+     "n": 2,
+     "id": "r_b96b725771b02eab"
+    },
+    "id": "link:37bf383d-b566-5ef6-82b6-ea2889500dbb"
+   },
+   "stands": "a"
+  }
+ ]
+}
