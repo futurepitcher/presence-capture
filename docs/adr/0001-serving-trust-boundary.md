@@ -159,7 +159,8 @@ A grant is the only thing that authorises a read:
 | `time_range` | Absolute or rolling window of capture timestamps |
 | `privacy_levels[]` | Subset of `standard`, `sensitive`, `excluded` |
 | `capture_types[]` | e.g. screen text, audio transcript, activity |
-| `sources[]` | Application or source-family allowlist |
+| `sources[]` | Source-family allowlist: `screen`, `ambient_audio`, … |
+| `apps[]`, `hidden_apps[]` | Applications readable, and never readable, under this grant (added 2026-12-23, [RFC 0037](../../rfcs/0037-grants-by-app.md)) |
 | `max_rows_per_query` | Raises the cost of C2 |
 | `revoked_at` | Revocation is immediate and retroactively visible in the log |
 

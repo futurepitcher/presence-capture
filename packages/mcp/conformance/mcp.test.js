@@ -96,10 +96,67 @@ test('initialize advertises tools only, and warns about untrusted content', () =
   assert.match(res.result.instructions, /source_url and source_app are data/, 'provenance a page sets was not called untrusted');
 }));
 
+const STATELESS = '2026-07-28';
+const stateless = (params = {}, version = STATELESS) => ({
+  ...params,
+  _meta: {
+    'io.modelcontextprotocol/protocolVersion': version,
+    'io.modelcontextprotocol/clientInfo': { name: 'test', version: '0' },
+    'io.modelcontextprotocol/clientCapabilities': {},
+  },
+});
+
+test('protocol: with no handshake, each request that names its version is answered on its own', () => withServer({}, async ({ rpc }) => {
+  // No initialize first: the 2026-07-28 revision has none.
+  const search = await rpc('tools/call', stateless({ name: 'search', arguments: { query: 'friday' } }));
+  assert.equal(search.result.resultType, 'complete');
+  assert.equal(search.result._meta['io.modelcontextprotocol/serverInfo'].name, 'presence-capture-mcp');
+  assert.deepEqual(envelopesFrom(search).map((e) => e.presence_capture_untrusted.content), ['standup notes: ship on friday']);
+
+  const discovered = (await rpc('server/discover', stateless())).result;
+  assert.ok(discovered.supportedVersions.includes(STATELESS));
+  assert.deepEqual(Object.keys(discovered.capabilities), ['tools']);
+  assert.match(discovered.instructions, /attacker-controlled/, 'a client that never initializes was not warned');
+  const list = (await rpc('tools/list', stateless())).result;
+  for (const cacheable of [discovered, list]) {
+    assert.equal(cacheable.resultType, 'complete');
+    assert.ok(Number.isInteger(cacheable.ttlMs) && ['public', 'private'].includes(cacheable.cacheScope));
+  }
+  for (const method of ['initialize', 'ping']) assert.equal((await rpc(method, stateless())).error.code, -32601, method);
+}));
+
+test('protocol: a version not spoken is refused, naming those that are, and nothing is served', () => withServer({}, async ({ rpc, admin }) => {
+  for (const method of ['server/discover', 'tools/list', 'tools/call']) {
+    const { error } = await rpc(method, stateless({ name: 'recent', arguments: {} }, '1900-01-01'));
+    assert.equal(error.code, -32022, method);
+    assert.equal(error.data.requested, '1900-01-01');
+    assert.ok(error.data.supported.includes(STATELESS));
+  }
+  const { _meta } = stateless();
+  delete _meta['io.modelcontextprotocol/clientCapabilities'];
+  assert.equal((await rpc('tools/call', { name: 'recent', arguments: {}, _meta })).error.code, -32602, 'a request without its required fields was answered');
+  assert.equal((await rpc('server/discover')).error.code, -32602);
+  assert.equal(admin.db.prepare('SELECT COUNT(*) AS n FROM egress_record').get().n, 0, 'a refused request read captures');
+}));
+
+test('protocol: a client that opens with initialize is served as before, ping included', () => withServer({}, async ({ rpc }) => {
+  const opened = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+  assert.equal(opened.result.protocolVersion, '2025-06-18');
+  assert.deepEqual((await rpc('ping')).result, {});
+  const res = await call(rpc, 'recent');
+  assert.equal(res.result.isError, false);
+  // What a client puts in _meta for itself (a progress token) isn't a version.
+  assert.equal((await rpc('tools/call', { name: 'recent', arguments: {}, _meta: { progressToken: 1 } })).result.isError, false);
+}));
+
+test('T11: every tool says it only reads', () => withServer({}, async ({ rpc }) => {
+  for (const tool of (await rpc('tools/list')).result.tools) assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
+}));
+
 test('T11: the tool surface is read-only, and mutating methods are refused', () => withServer({}, async ({ rpc }) => {
   const names = (await rpc('tools/list')).result.tools.map((t) => t.name);
   // The complete surface (ADR 0008): every one reads, none writes.
-  assert.deepEqual(names.sort(), ['now', 'recent', 'search', 'session', 'timeline', 'transcript']);
+  assert.deepEqual(names.sort(), ['now', 'recent', 'search', 'session', 'sessions', 'timeline', 'transcript']);
   for (const method of ['resources/list', 'prompts/list', 'logging/setLevel']) {
     const res = await rpc(method);
     assert.equal(res.error.code, -32601);
@@ -254,6 +311,233 @@ test('recall: search ranks by the words asked for, and serves only what the gran
   assert.deepEqual(envelopesFrom(await call(rpc, 'search', { query: '!!!' })), []);
   assert.equal((await call(rpc, 'search', { query: 'ship', from: 'yesterday' })).error.code, -32602);
 }));
+
+test('recall: a screen captured many times is one search result, and all of its captures are in the timeline', () => {
+  // What a clock, a counter or a growing message does to a window: the same words, but for one or two.
+  const page = (n) => `Release checklist: sign the build, publish the notes, tell the testers, update the cask, watch the tracker 10:${10 + n}`;
+  const at = (minutes) => ({ sourceApp: 'com.apple.Safari', capturedAt: ago(minutes) });
+  return withServer({
+    seed: [
+      ...Array.from({ length: 12 }, (_, n) => ['standard', page(n), at(50 - n)]),
+      ['standard', 'Release party: cake at five on the roof', at(30)],
+      // The same words in another app are another thing the person saw.
+      ['standard', page(20), { sourceApp: 'com.apple.Notes', capturedAt: ago(20) }],
+      // One form, filled in twice: two things, however alike.
+      ...['1042', '1043'].map((n) => ['standard', `Invoice ${n} for the release party, due friday`, { sourceApp: 'com.apple.Numbers', capturedAt: ago(15) }]),
+      // The same words at two addresses are two pages.
+      ...['a', 'b'].map((n) => ['standard', page(1), { sourceApp: 'org.mozilla.firefox', sourceUrl: `https://example.com/${n}`, capturedAt: ago(12) }]),
+      // Read again well after: when it was seen is part of the answer.
+      ['standard', page(30), { sourceApp: 'com.apple.Safari', capturedAt: ago(-120) }],
+    ],
+  }, async ({ rpc }) => {
+    const found = envelopesFrom(await call(rpc, 'search', { query: 'release', limit: 20 })).map((e) => e.presence_capture_untrusted);
+    assert.equal(found.length, 8, 'a screen captured again and again filled the results');
+    assert.ok(found.some((e) => e.content.startsWith('Release party')), 'repeats of one screen crowded out another');
+    assert.equal(found.filter((e) => e.provenance.source_app === 'com.apple.Notes').length, 1);
+    // Of the repeats, the one that answers best: a word only one of them holds still finds it.
+    assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'release 14', limit: 1 }))[0].presence_capture_untrusted.content, page(4));
+    assert.equal(envelopesFrom(await call(rpc, 'timeline', { from: ago(60), to: ago(35) })).length, 12, 'the timeline lost captures');
+  });
+});
+
+test('recall: when the capture that showed a screen first is revoked, the rest of them are still found', () => {
+  const page = (n) => `Quarterly plan for the garden: compost, seeds, a second bed, the fence and the gate 9:0${n}`;
+  return withServer({
+    seed: [['standard', page(1), { capturedAt: ago(9) }], ['standard', page(2), { capturedAt: ago(8) }]],
+  }, async ({ rpc, admin }) => {
+    assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'compost' })).length, 1);
+    const first = admin.db.prepare('SELECT capture_id FROM capture_event ORDER BY sequence LIMIT 1').get().capture_id;
+    admin.revoke({ scopeKind: 'capture', scopeValue: first });
+    assert.deepEqual(ids(envelopesFrom(await call(rpc, 'search', { query: 'compost' }))), [page(2)]);
+  });
+});
+
+/** Every page of an answer, following what the server says comes next; `take` picks the list out of one page. */
+async function pages(rpc, tool, args, take = (answer) => answer) {
+  const out = [];
+  for (let after; ;) {
+    const response = await call(rpc, tool, { ...args, ...(after ? { after } : {}) });
+    assert.equal(response.result?.isError, false, JSON.stringify(response));
+    out.push(take(resultOf(response)));
+    after = response.result.content[1]?.text.match(/after set to (\S+)$/)?.[1];
+    if (!after) return out;
+    assert.ok(out.length < 50, 'the pages never ended');
+  }
+}
+
+test('recall: a span longer than the grant serves at once is read a page at a time, all of it once, in order', () => withServer({
+  grant: { maxRowsPerQuery: 4 },
+  seed: [
+    // Two captures at one moment, across a page's edge: neither is lost, nor served twice.
+    ...Array.from({ length: 11 }, (_, n) => ['standard', `note ${n}`, { capturedAt: ago(30 - Math.floor(n / 2) * 2) }]),
+    ...[1, 2, 3].map((n) => ['standard', `said ${n}`, { captureType: 'audio_transcript', source: 'ambient_audio', sourceApp: 'input', extraction: 'asr', capturedAt: ago(10 - n) }]),
+  ],
+}, async ({ rpc }) => {
+  const span = { from: ago(60), to: ago(0) };
+  const notes = [...Array.from({ length: 11 }, (_, n) => `note ${n}`), 'said 1', 'said 2', 'said 3'];
+  const timeline = await pages(rpc, 'timeline', span);
+  assert.deepEqual(timeline.map((p) => p.length), [4, 4, 4, 2]);
+  assert.deepEqual(timeline.flatMap(ids), notes, 'a capture was lost, or served twice, between pages');
+  assert.deepEqual((await pages(rpc, 'timeline', { ...span, limit: 7 })).flatMap(ids), notes, 'more asked for than the grant serves at once');
+  assert.deepEqual((await pages(rpc, 'transcript', { ...span, limit: 2 })).map(ids), [['said 1', 'said 2'], ['said 3']]);
+  assert.equal((await call(rpc, 'timeline', { ...span, after: 'cap_unknown' })).error.code, -32602);
+}));
+
+test('recall: paging goes on from a capture that was forgotten meanwhile', () => withServer({
+  seed: [1, 2, 3, 4].map((n) => ['standard', `note ${n}`, { capturedAt: ago(20 - n) }]),
+}, async ({ rpc, admin }) => {
+  const span = { from: ago(60), to: ago(0), limit: 2 };
+  const first = envelopesFrom(await call(rpc, 'timeline', span));
+  assert.deepEqual(ids(first), ['note 1', 'note 2']);
+  const last = first[1].presence_capture_untrusted.provenance.capture_id;
+  admin.revoke({ scopeKind: 'capture', scopeValue: last });
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { ...span, after: last }))), ['note 3', 'note 4']);
+}));
+
+const DAY = [
+  activity(300, 'Notes', 'Plan'),
+  ['standard', 'the plan, on screen', { capturedAt: ago(290) }],
+  activity(200, 'Xcode', 'app'),
+  activity(150, 'Xcode', 'app', 'idle'),
+  activity(100, 'Mail', 'Inbox'),
+  activity(50, 'Xcode', 'tests'),
+  ['standard', '88 tests pass', { sourceApp: 'Xcode', capturedAt: ago(40) }],
+];
+const windows = (answer) => answer.envelopes.map((e) => JSON.parse(e.presence_capture_untrusted.content).window);
+
+test('recall: a page with no from goes on from where the last ended, not from an hour before now', () => withServer({
+  seed: [90, 80, 70, 10].map((minutes, n) => ['standard', `note ${n + 1}`, { capturedAt: ago(minutes) }]),
+}, async ({ rpc }) => {
+  const [first] = envelopesFrom(await call(rpc, 'timeline', { from: ago(100), limit: 1 }));
+  const after = first.presence_capture_untrusted.provenance.capture_id;
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { after }))), ['note 2', 'note 3', 'note 4'], 'captures between the pages were skipped');
+  assert.deepEqual(ids(envelopesFrom(await call(rpc, 'timeline', { after, from: ago(75) }))), ['note 3', 'note 4']);
+}));
+
+test('recall: a word found without its accents is where the text is cut to', () => withServer({
+  seed: [['standard', `${'filler '.repeat(40)}the r\u00e9sum\u00e9 is here${' filler'.repeat(40)}`]],
+}, async ({ rpc }) => {
+  const [found] = envelopesFrom(await call(rpc, 'search', { query: 'resume', max_chars: 40 }));
+  assert.ok(found.presence_capture_untrusted.content.includes('r\u00e9sum\u00e9'), found.presence_capture_untrusted.content);
+  for (const max_chars of [1e30, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'resume', max_chars })).length, 1);
+  }
+}));
+
+test('recall: sessions lists the day, and each one opens by its id', () => withServer({ seed: DAY }, async ({ rpc }) => {
+  const answer = resultOf(await call(rpc, 'sessions'));
+  assert.deepEqual(Object.keys(answer), ['sessions', 'envelopes']);
+  assert.deepEqual(windows(answer), ['Plan', 'app', 'Inbox', 'tests'], 'the day was not listed in order');
+  for (const [i, session] of answer.sessions.entries()) {
+    assert.deepEqual(Object.keys(session), ['id', 'started_at', 'ended_at'], 'a session carried content outside an envelope');
+    assert.equal(session.started_at, answer.envelopes[i].presence_capture_untrusted.provenance.captured_at, 'a session and its envelope are out of step');
+  }
+  assert.deepEqual(answer.sessions.map((s) => s.ended_at === null), [false, false, false, true]);
+  const { envelopes } = resultOf(await call(rpc, 'session', { id: answer.sessions[0].id }));
+  assert.ok(ids(envelopes).includes('the plan, on screen'), 'a session from earlier in the day did not open');
+
+  assert.deepEqual(windows(resultOf(await call(rpc, 'sessions', { from: ago(160), to: ago(60) }))), ['app', 'Inbox'], 'a session under way as the span began was left out');
+  assert.deepEqual(windows(resultOf(await call(rpc, 'sessions', { app: 'xcode' }))), ['app', 'tests']);
+  assert.deepEqual((await pages(rpc, 'sessions', { limit: 3 }, windows)), [['Plan', 'app', 'Inbox'], ['tests']]);
+  assert.equal((await call(rpc, 'sessions', { after: 'Plan' })).error.code, -32602);
+}));
+
+test('recall: time in an app the grant hides is there, and is not said to be the app before', () => withServer({
+  seed: [...DAY, ['standard', 'the inbox, on screen', { sourceApp: 'Mail', capturedAt: ago(90) }]], grant: { hiddenApps: ['Mail'] },
+}, async ({ rpc }) => {
+  const answer = resultOf(await call(rpc, 'sessions'));
+  assert.deepEqual(windows(answer), ['Plan', 'app', undefined, 'tests']);
+  assert.ok(!JSON.stringify(answer).includes('Mail') && !JSON.stringify(answer).includes('Inbox'), 'the hidden app was named');
+  const { envelopes } = resultOf(await call(rpc, 'session', { id: answer.sessions[2].id }));
+  assert.ok(!ids(envelopes).includes('the inbox, on screen'));
+  assert.deepEqual(envelopesFrom(await call(rpc, 'search', { query: 'inbox' })), []);
+}));
+
+test('recall: changing windows in a hidden app shows in no answer, before or after a Forget', () => withServer({
+  seed: [
+    activity(50, 'Notes', 'Plan'),
+    activity(40, 'Mail', 'Ann'), activity(35, 'Mail', 'Bob'), activity(30, 'Mail', 'Cy'),
+    activity(20, 'Mail', 'Cy', 'idle'), activity(15, 'Mail', 'Ann'),
+    activity(10, 'Notes', 'Plan'),
+  ],
+  grant: { hiddenApps: ['Mail'] },
+}, async ({ rpc, admin }) => {
+  const states = (envelopes) => envelopes.map((e) => JSON.parse(e.presence_capture_untrusted.content)).map((c) => c.window ?? c.state);
+  const hour = { from: ago(60) };
+  const shown = envelopesFrom(await call(rpc, 'timeline', hour));
+  assert.deepEqual(states(shown), ['Plan', 'active', 'idle', 'active', 'Plan']);
+  assert.deepEqual(states(envelopesFrom(await call(rpc, 'recent'))), ['Plan', 'active', 'idle', 'active', 'Plan']);
+  assert.equal(envelopesFrom(await call(rpc, 'search', { query: 'excluded active' })).filter((e) => !JSON.parse(e.presence_capture_untrusted.content).app).length, 3);
+  const { sessions } = resultOf(await call(rpc, 'sessions', hour));
+  assert.equal(resultOf(await call(rpc, 'session', { id: sessions[1].id })).session.capture_ids.length, 1, 'a session counts the windows');
+  assert.deepEqual((await pages(rpc, 'timeline', { ...hour, limit: 2 }, (envelopes) => states(envelopes))), [['Plan', 'active'], ['idle', 'active'], ['Plan']]);
+
+  // The first of them forgotten, the next one says the time was spent elsewhere.
+  admin.revoke({ scopeKind: 'capture', scopeValue: shown[1].presence_capture_untrusted.provenance.capture_id });
+  assert.deepEqual(states(envelopesFrom(await call(rpc, 'timeline', hour))), ['Plan', 'active', 'idle', 'active', 'Plan']);
+  assert.equal(resultOf(await call(rpc, 'sessions', hour)).sessions[0].ended_at, envelopesFrom(await call(rpc, 'timeline', hour))[1].presence_capture_untrusted.provenance.captured_at);
+}));
+
+test('recall: sessions pages within the grant, says nothing to a client with none, and forgets with the store', async () => {
+  await withServer({ seed: DAY, grant: { maxRowsPerQuery: 2 } }, async ({ rpc, admin }) => {
+    assert.deepEqual(await pages(rpc, 'sessions', {}, windows), [['Plan', 'app'], ['Inbox', 'tests']]);
+    admin.revoke({ scopeKind: 'time_range', scopeValue: `${ago(210)}/${ago(90)}` });
+    const answer = resultOf(await call(rpc, 'sessions'));
+    assert.deepEqual(windows(answer), ['Plan', 'tests'], 'a forgotten session was still listed');
+    assert.equal(answer.sessions.length, 2);
+  });
+  await withServer({ seed: DAY, grantId: 'grn_nonexistent' }, async ({ rpc }) => {
+    assert.equal((await call(rpc, 'sessions')).result.isError, true);
+  });
+});
+
+test('recall: one app is asked for by any part of its name', () => withServer({
+  seed: [
+    ['standard', 'release notes on a page', { sourceApp: 'com.apple.Safari', capturedAt: ago(3) }],
+    ['standard', 'release notes in the editor', { sourceApp: 'com.apple.dt.Xcode', capturedAt: ago(2) }],
+  ],
+}, async ({ rpc }) => {
+  for (const [tool, args] of [['search', { query: 'release' }], ['recent', {}], ['timeline', { from: ago(60) }]]) {
+    assert.deepEqual(ids(envelopesFrom(await call(rpc, tool, { ...args, app: 'SAFARI' }))), ['release notes on a page'], tool);
+    assert.deepEqual(envelopesFrom(await call(rpc, tool, { ...args, app: '%' })), [], `${tool} took a wildcard`);
+    assert.equal((await call(rpc, tool, { ...args, app: '' })).error.code, -32602, tool);
+  }
+}));
+
+test('recall: an answer fits the characters asked for: short captures whole, long ones cut and said to be', () => {
+  const long = `${'filler '.repeat(300)}the launch date is friday ${'padding '.repeat(300)}`;
+  return withServer({
+    seed: [
+      activity(9, 'Notes', 'Plan'),
+      ['standard', 'launch', { capturedAt: ago(8) }],
+      ['standard', long, { capturedAt: ago(7) }],
+      ['standard', `🚀${'é'.repeat(999)}`, { capturedAt: ago(6), sourceApp: 'com.apple.Safari' }],
+    ],
+  }, async ({ rpc }) => {
+    const inner = (envelopes) => envelopes.map((e) => e.presence_capture_untrusted);
+    const length = (e) => [...(e.content ?? '')].length;
+    for (const [tool, args, list] of [['timeline', { from: ago(60) }, (a) => a], ['recent', {}, (a) => a], ['now', {}, (a) => a.envelopes]]) {
+      const whole = inner(list(resultOf(await call(rpc, tool, args))));
+      assert.ok(whole.every((e) => !('truncated_from' in e)), `${tool} cut an answer nobody limited`);
+      const cut = inner(list(resultOf(await call(rpc, tool, { ...args, max_chars: 500 }))));
+      assert.equal(cut.length, whole.length, `${tool} dropped a capture to fit`);
+      assert.ok(cut.reduce((sum, e) => sum + length(e), 0) <= 500, `${tool} went over what was asked for`);
+      for (const [i, e] of cut.entries()) {
+        assert.deepEqual(e.provenance, whole[i].provenance);
+        assert.equal(e.truncated_from, length(e) === length(whole[i]) ? undefined : length(whole[i]), 'a cut was not said, or was misstated');
+      }
+    }
+    const timeline = inner(envelopesFrom(await call(rpc, 'timeline', { from: ago(60), max_chars: 500 })));
+    assert.equal(JSON.parse(timeline[0].content).window, 'Plan', 'a short capture was cut while long ones had room');
+    assert.equal(timeline[1].content, 'launch');
+    assert.ok(Math.abs(length(timeline[2]) - length(timeline[3])) <= 1, 'the long captures did not share the room');
+    assert.match(timeline[3].content, /^🚀é+$/u, 'a character was cut in two');
+    // A search shows the part that matched, not the top of the page.
+    const [found] = inner(envelopesFrom(await call(rpc, 'search', { query: 'FRIDAY', max_chars: 60 })));
+    assert.ok(found.content.includes('friday'), found.content);
+    for (const max of [0, -1, 1.5, 'many']) assert.equal((await call(rpc, 'recent', { max_chars: max })).error.code, -32602);
+  });
+});
 
 test('recall: a capture made after the server started is found, and a revoked one is gone', () => withServer({
   seed: [['standard', 'the first note']],

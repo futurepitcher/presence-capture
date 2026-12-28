@@ -11,6 +11,8 @@ public final class MemoryIndex {
     public init() {
         guard sqlite3_open(":memory:", &db) == SQLITE_OK else { fatalError("can't open an in-memory index") }
         exec("PRAGMA temp_store = MEMORY")
+        // What's deleted is overwritten, not left in a page no longer used.
+        exec("PRAGMA secure_delete = ON")
     }
 
     deinit { sqlite3_close(db) }

@@ -38,7 +38,7 @@ enum ConnectAgent {
         DispatchQueue.global(qos: .userInitiated).async {
             defer { underWay.leave() }
             let result = Result {
-                try Connector(pcap: pcap).connect(client, store: store, grant: grant,
+                try Connector(pcap: pcap).connect(client, store: store, grant: grant, keepLimits: true,
                                                   entry: { ServerEntry(pcapMCP: server, grantId: $0, store: path) },
                                                   confirm: { plan in DispatchQueue.main.sync { ask { confirm(plan, grant: grant) } } })
             }

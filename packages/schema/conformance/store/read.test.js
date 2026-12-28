@@ -160,3 +160,65 @@ test('store T12: two processes reading at once keep one unbroken egress chain', 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const APPS = [
+  ['com.apple.Safari', 'screen_text', 'a page about tides'],
+  ['com.tinyspeck.slackmacgap', 'screen_text', 'a private message about tides'],
+  [null, 'screen_text', 'tides, from no app known'],
+  ['com.apple.Safari', 'activity', '{"app":"Safari","state":"active","window":"Tides"}'],
+  ['com.tinyspeck.slackmacgap', 'activity', '{"app":"Slack","state":"idle","window":"#secret-plan"}'],
+  ['com.tinyspeck.slackmacgap', 'activity', 'not json: #secret-plan'],
+];
+const seedApps = async (call) => {
+  const ids = [];
+  for (const [source_app, capture_type, content_text] of APPS) {
+    const at = { capture_type, source: capture_type === 'activity' ? 'activity' : 'screen', source_url: 'https://example.com/secret-plan' };
+    ids.push((await call('append', screenText(content_text, { ...at, ...(source_app ? { source_app } : {}) }))).capture_id);
+  }
+  return ids;
+};
+
+test('a grant limited to some apps serves no other app\'s captures, nor any whose app is not known', () => withStore(async ({ call }) => {
+  const [safari, , , browsing, slackIdle, slackOdd] = await seedApps(call);
+  // Named without regard to case, as a Mac takes a bundle id.
+  const { grant_id } = await call('issue_grant', { client_id: 'c', expires_at: FUTURE, apps: ['com.apple.safari'] });
+  const { envelopes } = await call('read', { grant_id, tool: 'recent' });
+  assert.deepEqual(envelopes.map((e) => e.presence_capture_untrusted.provenance.capture_id), [safari, browsing, slackIdle, slackOdd]);
+}));
+
+test('a grant kept from an app serves none of it but the time spent there, however it is asked', () => withStore(async ({ call }) => {
+  const ids = await seedApps(call);
+  const [safari, slack, unknown, browsing, slackIdle, slackOdd] = ids;
+  const { grant_id } = await call('issue_grant', { client_id: 'c', expires_at: FUTURE, hidden_apps: ['COM.tinyspeck.slackmacgap'] });
+  for (const { envelopes } of [
+    await call('read', { grant_id, tool: 'recent' }),
+    await call('read_ids', { grant_id, tool: 'search', capture_ids: ids }),
+  ]) {
+    assert.deepEqual(envelopes.map((e) => e.presence_capture_untrusted.provenance.capture_id), [safari, unknown, browsing, slackIdle, slackOdd]);
+    assert.ok(!JSON.stringify(envelopes).toLowerCase().includes('slack'), 'the hidden app is named');
+    const withheld = envelopes.slice(3).map((e) => e.presence_capture_untrusted);
+    assert.deepEqual(withheld.map((e) => JSON.parse(e.content)), [{ excluded: true, state: 'idle' }, { excluded: true, state: 'active' }]);
+    assert.deepEqual(withheld.map((e) => [e.provenance.source_app, e.provenance.source_url]), [[null, null], [null, null]]);
+  }
+  // Nor can a match on its text tell what it said.
+  assert.deepEqual((await call('read', { grant_id, tool: 'search', contains: 'secret-plan' })).envelopes, []);
+  assert.deepEqual((await call('read_ids', { grant_id, tool: 'search', capture_ids: [slack] })).envelopes, []);
+}));
+
+test('an app both named and hidden is hidden, and what was made from its captures is too', () => withStore(async ({ call }) => {
+  const ids = await seedApps(call);
+  await call('register_projection', { name: 'summaries', kind: 'summary' });
+  for (const [i, capture_id] of ids.entries()) {
+    await call('add_projection_entry', { projection: 'summaries', capture_id, entry_ref: `s${i}`, output_kind: 'summary', output_json: JSON.stringify({ i }) });
+  }
+  const { grant_id } = await call('issue_grant', { client_id: 'c', expires_at: FUTURE, apps: ['com.apple.Safari', 'com.tinyspeck.slackmacgap'], hidden_apps: ['com.tinyspeck.slackmacgap'] });
+  const { envelopes } = await call('read_outputs', { grant_id, tool: 'index' });
+  assert.deepEqual(envelopes.map((e) => JSON.parse(e.presence_capture_untrusted.content).i), [0, 3], 'an output of a hidden app was served');
+}));
+
+test('a grant issued before grants had apps reads every app, as it did', () => withStore(async ({ call, path }) => {
+  const ids = await seedApps(call);
+  const { grant_id } = await call('issue_grant', { client_id: 'c', expires_at: FUTURE });
+  assert.deepEqual({ ...query(path, 'SELECT apps, hidden_apps FROM grant_record')[0] }, { apps: '["*"]', hidden_apps: '[]' });
+  assert.equal((await call('read', { grant_id, tool: 'recent' })).envelopes.length, ids.length);
+}));

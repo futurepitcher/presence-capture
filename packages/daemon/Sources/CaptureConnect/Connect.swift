@@ -6,12 +6,16 @@ public enum Client: String, CaseIterable, Sendable {
     case claudeCode = "claude-code"
     case claudeDesktop = "claude-desktop"
     case cursor
+    case codex
+    case geminiCLI = "gemini-cli"
 
     public var name: String {
         switch self {
         case .claudeCode: return "Claude Code"
         case .claudeDesktop: return "Claude Desktop"
         case .cursor: return "Cursor"
+        case .codex: return "Codex"
+        case .geminiCLI: return "Gemini CLI"
         }
     }
 
@@ -21,6 +25,8 @@ public enum Client: String, CaseIterable, Sendable {
         case .claudeCode: return "New Claude Code sessions have it."
         case .claudeDesktop: return "Quit Claude Desktop completely and open it again to load it."
         case .cursor: return "Cursor loads it from Settings → MCP (reload the window if it doesn't appear)."
+        case .codex: return "New Codex sessions have it: the command line, the app and the editor extension share its config."
+        case .geminiCLI: return "Gemini CLI has it the next time it starts."
         }
     }
 }
@@ -43,10 +49,10 @@ public struct ServerEntry: Equatable, Sendable {
 
     var grantId: String { Connector.option("--grant", args) ?? "" }
 
-    /// As the client's config holds it. Claude Desktop's documented form has no `type`.
+    /// As the client's config holds it. Claude Desktop's and Gemini CLI's documented forms have no `type`.
     func json(for client: Client) -> [String: Any] {
         var entry: [String: Any] = ["command": command, "args": args]
-        if client != .claudeDesktop { entry["type"] = "stdio" }
+        if client != .claudeDesktop, client != .geminiCLI { entry["type"] = "stdio" }
         return entry
     }
 }
@@ -104,7 +110,7 @@ public struct ConnectPlan: Sendable {
     let replacedArgs: [String]
     let replacedEnv: [String: String]
     /// Anything that changes what the client does with it.
-    public let notes: [String]
+    public internal(set) var notes: [String]
     /// What the change was worked out from: the file's bytes, or for Claude Code its entry. It's
     /// checked again before writing, so a change made meanwhile is never written over unseen.
     let before: Data?
@@ -147,6 +153,10 @@ public struct Connector: Sendable {
 
     /// What has to hold before anything is issued or written for `client`.
     public func check(_ client: Client) throws {
+        // The same for Codex, below: a place of its own for its settings.
+        if client == .codex, environment["CODEX_HOME"] != nil {
+            throw ConnectError.unsupported("CODEX_HOME is set, so Codex keeps its settings where this can't be sure of finding them. Unset it, or add the entry by hand (docs/connect.md)")
+        }
         guard client == .claudeCode else { return }
         // It moves Claude Code's settings to a place of its own, which this can't be sure of finding.
         if environment["CLAUDE_CONFIG_DIR"] != nil {
@@ -160,6 +170,8 @@ public struct Connector: Sendable {
         case .claudeCode: return home.appendingPathComponent(".claude.json")
         case .claudeDesktop: return home.appendingPathComponent("Library/Application Support/Claude/claude_desktop_config.json")
         case .cursor: return home.appendingPathComponent(".cursor/mcp.json")
+        case .codex: return home.appendingPathComponent(".codex/config.toml")
+        case .geminiCLI: return home.appendingPathComponent(".gemini/settings.json")
         }
     }
 
@@ -168,6 +180,7 @@ public struct Connector: Sendable {
         try check(client)
         let file = file(for: client)
         let bytes = try read(file)
+        if client == .codex { return try planCodex(entry, file: file, bytes: bytes) }
         let root = try Self.root(bytes, file)
         var servers = root["mcpServers"] as? [String: Any] ?? [:]
         let old = servers[serverName] as? [String: Any]
@@ -198,6 +211,21 @@ public struct Connector: Sendable {
         let after = PrettyJSON.text(changed)
         return ConnectPlan(client: client, grantId: entry.grantId, file: file, diff: LineDiff.render(bytes.map { String(decoding: $0, as: UTF8.self) } ?? "", after),
                            replacing: replacing, replacedArgs: replacedArgs, replacedEnv: replacedEnv, notes: [], before: bytes, write: .file(after))
+    }
+
+    /// Codex's config is TOML, changed as text (CodexConfig).
+    private func planCodex(_ entry: ServerEntry, file: URL, bytes: Data?) throws -> ConnectPlan {
+        guard let text = String(data: bytes ?? Data(), encoding: .utf8) else {
+            throw ConnectError.unreadable(path: file.path, why: "it isn't text")
+        }
+        let config: CodexConfig
+        do { config = try CodexConfig(text) } catch let unclear as CodexConfig.Unclear {
+            throw ConnectError.unreadable(path: file.path, why: unclear.why)
+        }
+        let after = config.text(with: entry)
+        let old = config.entry?.args ?? []
+        return ConnectPlan(client: .codex, grantId: entry.grantId, file: file, diff: LineDiff.render(text, after),
+                           replacing: Self.option("--grant", old), replacedArgs: old, replacedEnv: [:], notes: [], before: bytes, write: .file(after))
     }
 
     /// A config's bytes; nil only when there's no file. A file that's there but can't be read, or
@@ -490,11 +518,26 @@ extension Connector {
     /// again; one that can't be is an error naming it, never left quietly. A config that changed
     /// while the change was shown is worked out and shown again, up to three times.
     ///
-    /// `entry` makes the server entry for the grant.
-    public func connect(_ client: Client, store: CaptureStore, grant: NewGrant, entry: (String) -> ServerEntry,
+    /// `entry` makes the server entry for the grant. With `keepLimits`, the new grant is held to what
+    /// the replaced one was (its apps, kinds and sources). Kept or not, the plan's notes say what
+    /// becomes of them: connecting again never quietly shows an agent what it was kept from.
+    public func connect(_ client: Client, store: CaptureStore, grant asked: NewGrant, keepLimits: Bool = false, entry: (String) -> ServerEntry,
                         confirm: (ConnectPlan) throws -> Bool) throws -> Connection? {
         // Before a grant is issued: one issued for nothing would only be withdrawn again.
         try check(client)
+        var (grant, notes) = (asked, [String]())
+        let replacing = try plan(client, entry: entry("")).replacing
+        if let replacing {
+            if let was = try store.grants().first(where: { $0.grantId == replacing }) {
+                if keepLimits { (grant.apps, grant.hiddenApps, grant.captureTypes, grant.sources) = (was.apps, was.hiddenApps, was.captureTypes, was.sources) }
+                let limits = Self.limits(was)
+                if !limits.isEmpty {
+                    notes = [(keepLimits ? "The limits on the connection it replaces are kept: " : "The connection it replaces was limited, and this one starts over. It was given: ") + limits + "."]
+                }
+            } else {
+                notes = ["The grant of the connection it replaces isn't in this store, so any limits it had aren't known, and aren't kept."]
+            }
+        }
         let grantId = try store.issueGrant(grant)
         let new = entry(grantId)
         func withdraw(after reason: String) throws {
@@ -505,7 +548,7 @@ extension Connector {
         }
         let made: (plan: ConnectPlan, backup: URL?)?
         do {
-            made = try confirmAndApply(client, entry: new, confirm: confirm)
+            made = try confirmAndApply(client, entry: new, replacing: replacing, notes: notes, confirm: confirm)
         } catch {
             try withdraw(after: "\(error)")
             throw error
@@ -539,11 +582,25 @@ extension Connector {
         return Connection(grantId: grantId, expiresAt: grant.expiresAt, backup: made.backup, revoked: revoked, stillActive: stillActive)
     }
 
-    private func confirmAndApply(_ client: Client, entry: ServerEntry, confirm: (ConnectPlan) throws -> Bool) throws -> (plan: ConnectPlan, backup: URL?)? {
+    /// What a grant is held to, in words; empty when it reads every app, kind and source.
+    private static func limits(_ grant: GrantInfo) -> String {
+        var said: [String] = []
+        if !grant.apps.contains("*") { said.append("only what's captured in \(grant.apps.joined(separator: ", "))") }
+        if !grant.hiddenApps.isEmpty { said.append("nothing captured in \(grant.hiddenApps.joined(separator: ", "))") }
+        if !grant.captureTypes.contains("*") { said.append("only \(grant.captureTypes.joined(separator: ", ")) captures") }
+        if !grant.sources.contains("*") { said.append("only from \(grant.sources.joined(separator: ", "))") }
+        return said.joined(separator: "; ")
+    }
+
+    private func confirmAndApply(_ client: Client, entry: ServerEntry, replacing: String?, notes: [String], confirm: (ConnectPlan) throws -> Bool) throws -> (plan: ConnectPlan, backup: URL?)? {
         var attempt = 0
         while true {
             attempt += 1
-            let plan = try self.plan(client, entry: entry)
+            var plan = try self.plan(client, entry: entry)
+            plan.notes += notes
+            // Connected by something else meanwhile, perhaps with limits of its own: what this grant
+            // was held to was worked out from another.
+            guard plan.replacing == replacing else { throw ConnectError.changed(path: plan.file.path) }
             guard try confirm(plan) else { return nil }
             do {
                 return (plan, try apply(plan))
@@ -577,7 +634,7 @@ enum PrettyJSON {
         return scalar(value)
     }
 
-    private static func scalar(_ value: Any) -> String {
+    static func scalar(_ value: Any) -> String {
         String(decoding: (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data("null".utf8),
                as: UTF8.self)
     }

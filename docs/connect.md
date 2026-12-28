@@ -5,9 +5,9 @@ starting `pcap-mcp`, a read-only server, under a **grant** of its own. To
 connect an agent, you give it that grant and add `pcap-mcp` to its MCP
 settings. Two ways do both at once, and they run the same code:
 
-- the menu: **Connect an Agent**, then Claude Code…, Claude Desktop… or Cursor…
-  (the set-up window has the same three buttons);
-- the command line: `pcap connect <claude-code|claude-desktop|cursor>`.
+- the menu: **Connect an Agent**, then Claude Code…, Claude Desktop…, Cursor…, Codex…
+  or Gemini CLI… (the set-up window has a button for each);
+- the command line: `pcap connect <claude-code|claude-desktop|cursor|codex|gemini-cli>`.
 
 For any other MCP client, see [Other clients](#other-clients). For what an agent
 can ask once it's connected, see [tools.md](tools.md).
@@ -21,7 +21,10 @@ can ask once it's connected, see [tools.md](tools.md).
 3. It copies the settings file aside first, beside itself, as
    `<file>.presence-capture-backup-<time>`.
 4. It adds an entry named `presence-capture`. If one is already there, it's
-   replaced, and the grant it used is revoked.
+   replaced, and the grant it used is revoked. The new grant keeps the old one's
+   limits on apps and types, and the change you're shown says so. Give any of
+   `--types`, `--levels`, `--apps` or `--hide-apps` to start over: the limits are
+   then only what you name, and you're shown the ones that go.
 
 If you say no, or the write fails, the grant it issued is revoked again. A grant
 that can't be revoked is reported, with the command that revokes it.
@@ -37,6 +40,8 @@ P="/Applications/Presence Capture.app/Contents/MacOS/pcap"   # Homebrew puts pca
 |--------|---------|
 | `--types t,…` | Capture types to allow: `screen_frame`, `screen_text`, `audio_segment`, `audio_transcript`, `audio_alignment`, `activity` |
 | `--levels l,…` | Privacy levels: `standard` (the default), `sensitive`, `excluded`. `sacred_mode` is refused |
+| `--apps a,…` | Read only what was captured in these apps: a bundle id, or its last part (`safari` for `com.apple.Safari`). Speech from the microphone or the Mac's sound isn't in an app, so it's left out |
+| `--hide-apps a,…` | Read every app but these. The time you spent in them still shows, as time in an app that isn't named |
 | `--days n` | Days until the grant expires, 1 to 3650. The default is 30 |
 | `--dry-run` | Show the change and write nothing |
 | `--yes` | Don't ask. With no terminal to ask on, `connect` refuses unless you pass this |
@@ -78,19 +83,20 @@ To undo it, revoke the grant ([Disconnect](#disconnect)) and remove the entry:
 claude mcp remove presence-capture --scope user
 ```
 
-## Claude Desktop and Cursor
+## Claude Desktop, Cursor and Gemini CLI
 
-Choose **Claude Desktop…** or **Cursor…**, or run `pcap connect claude-desktop`
-or `pcap connect cursor`. Connect edits the client's settings file and keeps
+Choose **Claude Desktop…**, **Cursor…** or **Gemini CLI…**, or run `pcap connect`
+with `claude-desktop`, `cursor` or `gemini-cli`. Connect edits the client's settings file and keeps
 every other key in it:
 
 | Client | File | After connecting |
 |--------|------|------------------|
 | Claude Desktop | `~/Library/Application Support/Claude/claude_desktop_config.json` | Quit Claude Desktop completely and open it again |
 | Cursor | `~/.cursor/mcp.json` | Cursor loads it from Settings → MCP. Reload the window if it doesn't appear |
+| Gemini CLI | `~/.gemini/settings.json` | Gemini CLI has it the next time it starts |
 
-The entry is the same, except that Claude Desktop's has no `type` and Cursor's
-has `"type": "stdio"`. Claude Desktop's:
+The entry is the same, except that Cursor's has `"type": "stdio"` and the other
+two have no `type`. Claude Desktop's:
 
 ```json
 {
@@ -103,9 +109,27 @@ has `"type": "stdio"`. Claude Desktop's:
 }
 ```
 
+## Codex
+
+Choose **Codex…**, or run `pcap connect codex`. Codex's command line, app and
+editor extension share one file, `~/.codex/config.toml`, and Connect puts this
+at its end:
+
+```toml
+[mcp_servers.presence-capture]
+command = "/Applications/Presence Capture.app/Contents/MacOS/pcap-mcp"
+args = ["--grant", "grn_…", "--store", "/Users/you/Library/Application Support/Presence Capture/store.sqlite"]
+```
+
+The rest of the file stays as it was, comments included, and so do other settings
+you put in this table, such as `enabled_tools`. New Codex sessions have
+it. If the file says its servers in a way Connect can't be sure of (inline, with
+dotted keys, or an entry of ours with an `env`), it changes nothing and says why:
+add the entry by hand.
+
 ## Other clients
 
-Connect knows only the three clients above. Any other MCP client that starts a
+Connect knows only the five clients above. Any other MCP client that starts a
 stdio server from a JSON `mcpServers` entry can use `pcap-mcp`, but you make the
 grant and write the entry yourself. This route is manual.
 
@@ -120,7 +144,7 @@ grn_49ed9c6d-6f4a-4819-8e42-3489bd5b8f3a
 ```
 
 `my-agent` is the name the agent goes by in Agents Read… and `pcap egress`.
-`grant add` takes the same `--types`, `--levels` and `--days`. Put the command
+`grant add` takes the same `--types`, `--levels`, `--apps`, `--hide-apps` and `--days`. Put the command
 and arguments from the "Its server" line into the client's entry:
 
 ```json
@@ -178,7 +202,7 @@ grant revoked`. What the agent already read stays in the log, so you can still
 see it.
 
 To remove the server from the client too, delete the `presence-capture` entry:
-for Claude Code, with the command above; for Claude Desktop and Cursor, in the
+for Claude Code, with the command above; for the others, in the
 settings file, or by restoring the copy Connect made. Connecting again replaces
 the entry and revokes the grant it used. A grant also expires on its own.
 
@@ -188,6 +212,7 @@ the entry and revokes the grant it used. A grant also expires on its own.
 |---------|---------------|
 | Claude Code's `claude` command wasn't found | Install Claude Code, then connect again |
 | CLAUDE_CONFIG_DIR is set, so Claude Code keeps its settings where this can't be sure of finding them | Unset it, or add the entry by hand |
+| CODEX_HOME is set, so Codex keeps its settings where this can't be sure of finding them | Unset it, or add the entry by hand |
 | connect asks before it writes; with no one to ask, pass --yes | There's no terminal to answer on. Pass `--yes`, or `--dry-run` to see the change |
 | there's no store at …: open Presence Capture once to make it | Open the app once, so it makes its store |
 | authorization denied: grant expired (from the agent) | Connect again for a new grant |

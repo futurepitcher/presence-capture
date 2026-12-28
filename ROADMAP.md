@@ -86,10 +86,11 @@ The daemon is ported from PresenceVoice's working capture app.
 Built to [ADR 0008](docs/adr/0008-recall-indexes-in-memory.md): indexes live in
 memory, and everything at rest is sealed.
 
-- Keyword search and activity sessions, in memory. Vectors were measured and
-  wait for a stronger model (ADR 0008, amended).
-- A native `pcap-mcp` with `search`, `recent`, `timeline`, `now`, `session`
-  and `transcript`.
+- Keyword search and activity sessions, in memory. Search by meaning is the
+  caller's part: an agent asked for related words finds what vectors didn't
+  ([benchmarks](docs/benchmarks.md#search-by-meaning)).
+- A native `pcap-mcp` with `search`, `recent`, `timeline`, `now`, `sessions`,
+  `session` and `transcript`, that speaks MCP 2025-06-18 and 2026-07-28.
 - `pcap eval` for accuracy and latency.
 - `pcap bench` for a reproducible comparison against other capture tools.
 
@@ -127,8 +128,8 @@ surface sits behind the same grants, envelope and egress log as MCP.
 - A docs site.
 
 - ✅ `pcap`, the command line: grants, what agents were given (`pcap egress`),
-  forget, `pcap check`, and `pcap connect` for Claude Code, Claude Desktop and
-  Cursor.
+  forget, `pcap check`, and `pcap connect` for Claude Code, Claude Desktop,
+  Cursor, Codex and Gemini CLI, for every app or for those you choose.
 - ✅ The menu's set-up window, Connect an Agent…, Agents Read…, Keep Captures
   For and Check for Updates.
 - ✅ Dictation (experimental in 0.1): hold a key, speak, and it's typed,

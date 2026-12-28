@@ -11,6 +11,8 @@ public struct GrantInfo: Sendable, Equatable {
     public let captureTypes: [String]
     public let sources: [String]
     public let maxRowsPerQuery: Int
+    public var apps: [String] = ["*"]
+    public var hiddenApps: [String] = []
 
     /// Neither revoked nor expired.
     public func isActive(at now: Date = Date()) -> Bool { revokedAt == nil && expiresAt > now }
@@ -48,14 +50,22 @@ extension CaptureStore {
     public func grants() throws -> [GrantInfo] {
         try lock.withLock {
             try rows("""
-                SELECT grant_id, client_id, issued_at, expires_at, revoked_at, privacy_levels, capture_types, sources, max_rows_per_query
+                SELECT grant_id, client_id, issued_at, expires_at, revoked_at, privacy_levels, capture_types, sources, max_rows_per_query, apps, hidden_apps
                 FROM grant_record ORDER BY issued_at DESC, grant_id
                 """).map { row in
                 GrantInfo(grantId: row.text(0), clientId: row.text(1), issuedAt: Self.date(row.text(2)) ?? .distantPast,
                           expiresAt: Self.date(row.text(3)) ?? .distantPast, revokedAt: row.optionalText(4).flatMap(Self.date),
                           privacyLevels: Self.strings(row.text(5)), captureTypes: Self.strings(row.text(6)),
-                          sources: Self.strings(row.text(7)), maxRowsPerQuery: row.int(8))
+                          sources: Self.strings(row.text(7)), maxRowsPerQuery: row.int(8), apps: Self.strings(row.text(9)), hiddenApps: Self.strings(row.text(10)))
             }
+        }
+    }
+
+    /// Every app something was captured in, as captures name it (a bundle id), for choosing which an
+    /// agent reads. Metadata only, which outlives a Forget.
+    public func appsCaptured() throws -> [String] {
+        try lock.withLock {
+            try rows("SELECT DISTINCT source_app FROM capture_event WHERE source_app IS NOT NULL AND capture_type IN ('screen_text', 'activity') ORDER BY source_app").map { $0.text(0) }
         }
     }
 

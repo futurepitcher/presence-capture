@@ -77,6 +77,8 @@ class Grant(BaseModel):
     privacy_levels: list[GrantablePrivacyLevel] = Field(default_factory=lambda: ["standard"])
     capture_types: list[str] = Field(default_factory=lambda: ["*"])
     sources: list[str] = Field(default_factory=lambda: ["*"])
+    apps: list[str] = Field(default_factory=lambda: ["*"])
+    hidden_apps: list[str] = Field(default_factory=list)
     max_rows_per_query: int = 100
     revoked_at: Optional[str] = None
 

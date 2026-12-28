@@ -205,19 +205,21 @@ app ([ADR 0008](adr/0008-recall-indexes-in-memory.md)).
 
 ### Which agents does it work with?
 
-Any MCP client. **Connect an Agent** sets up Claude Code, Claude Desktop and
-Cursor in one step, and shows the change to their settings before it makes it.
+Any MCP client. **Connect an Agent** sets up Claude Code, Claude Desktop,
+Cursor, Codex and Gemini CLI in one step, and shows the change to their settings
+before it makes it.
 Other clients take a config entry by hand. Detail: [connect.md](connect.md).
 
 ### What can an agent read, and can it change anything?
 
 It reads through a grant, and with no grant it gets an error, not an empty answer.
-A grant limits privacy level, capture types, sources and a time window, and it
-expires. Connect gives an agent standard captures of every type, for 30 days.
+A grant limits privacy level, capture types, sources, apps and a time window, and it
+expires. `pcap connect codex --hide-apps com.apple.MobileSMS` gives an agent
+everything but your Messages, say. Connect gives an agent standard captures of every type, for 30 days.
 `sensitive` and `excluded` captures need an explicit grant, and `sacred_mode`
 can't be granted at all.
 
-It can't change anything. The server has six read-only tools. The macOS server
+It can't change anything. The server has seven read-only tools. The macOS server
 opens the store under an SQLite rule that refuses every write except an egress
 record, and it listens on no socket. Every read is recorded in a hash-chained log,
 and **Agents Read…** shows counts from it. Detail: [tools.md](tools.md),
@@ -229,12 +231,13 @@ By keyword. `search` ranks captures with BM25 over an index held in memory, neve
 on disk ([ADR 0008](adr/0008-recall-indexes-in-memory.md)). It's strong when your
 words match the text and weaker when you paraphrase. On the project's eval (30 days,
 50 questions), recall at 5 was 100% on the 25 keyword questions and 60% on the 25
-paraphrased ones ([benchmarks.md](benchmarks.md)).
+paraphrased ones, asked word for word ([benchmarks.md](benchmarks.md)).
 
-Search by meaning was measured with Apple's on-device embeddings and was worse than
-keyword search alone (15 of 50, against 40 of 50), so 0.1 doesn't ship it. Work on a
-stronger model is parked for 0.2, and it ships only if it beats keyword search on
-the same eval.
+An agent doesn't ask word for word. It's a language model, so `search` tells it to
+add related words, and it does the part that needs meaning. With the queries an
+agent wrote, having seen only the questions, all 25 paraphrased ones were answered.
+Apple's on-device embeddings answered 1 of the 25, so the app runs no embedding
+model.
 
 ## Compatibility
 
