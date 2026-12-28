@@ -213,14 +213,24 @@ final class DictationFlowTests: XCTestCase {
                          paused: { [unowned self] in isHeld }, fragments: { [unowned self] in fragments }, log: { _ in }, parts: parts)
     }
 
+    /// Reach the queue before interrupting. A dictation that never got this far proves nothing.
+    private func queuePaste(_ dictation: Dictation, at start: TimeInterval = 0) async throws {
+        holdPastes = true
+        dictation.press(keyCode: 63, flags: fn, at: start)
+        dictation.press(keyCode: 63, flags: 0, at: start + 2)
+        await until { waitingPaste != nil }
+        _ = try XCTUnwrap(waitingPaste, "the paste never reached the queue")
+    }
+
     /// The paste held back, made now: its check is asked as its turn comes.
     private func takeTurn() async {
-        guard let paste = waitingPaste else { return }
+        guard let paste = waitingPaste else { return XCTFail("no paste was waiting") }
         waitingPaste = nil
         var answer: Bool?
         paste.check { answer = $0 }
         await until { answer != nil }
-        if answer == true {
+        guard let answer else { return XCTFail("the paste check never answered") }
+        if answer {
             typed.append(paste.text)
             paste.done("test")
         } else {
@@ -394,17 +404,50 @@ final class DictationFlowTests: XCTestCase {
     }
 
     func testAPasteWaitingItsTurnIsCancelledByPause() async throws {
-        holdPastes = true
         let dictation = try dictation()
-        dictation.press(keyCode: 63, flags: fn, at: 0)
-        dictation.press(keyCode: 63, flags: 0, at: 2)
-        await until { waitingPaste != nil }
+        try await queuePaste(dictation)
         isHeld = true
         dictation.cancel(.paused)
         await takeTurn()
         await settle()
         dictation.flush()
         XCTAssertEqual(typed, [], "a paste was made after Pause")
+        XCTAssertEqual(try kept(), 0)
+    }
+
+    func testResumingDoesNotReviveAPasteQueuedBeforePause() async throws {
+        let dictation = try dictation()
+        try await queuePaste(dictation)
+        isHeld = true
+        dictation.cancel(.paused)
+        isHeld = false
+
+        // The field and permissions are unchanged. Only the cancelled token rules out this paste.
+        await takeTurn()
+        dictation.flush()
+        XCTAssertEqual(typed, [])
+        XCTAssertNil(panel.held)
+        XCTAssertEqual(try kept(), 0)
+
+        // A fresh dictation in the same field can still pass the same check.
+        listener.session = Session()
+        listener.session.words = "review the new draft"
+        try await queuePaste(dictation, at: 3)
+        await takeTurn()
+        dictation.flush()
+        XCTAssertEqual(typed, ["Review the new draft."])
+        XCTAssertEqual(try kept(), 1)
+    }
+
+    func testStoppingDictationDiscardsAQueuedPaste() async throws {
+        let dictation = try dictation()
+        try await queuePaste(dictation)
+        dictation.stop()
+        await takeTurn()
+        dictation.flush()
+        XCTAssertTrue(listener.session.cancelled)
+        XCTAssertEqual(typed, [])
+        XCTAssertNil(panel.held)
         XCTAssertEqual(try kept(), 0)
     }
 
