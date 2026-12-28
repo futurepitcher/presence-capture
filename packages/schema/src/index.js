@@ -5,6 +5,7 @@ export { scheduleRetention } from './retention.js';
 export { sessionsOf } from './sessions.js';
 export { redact } from './redact.js';
 export { isExcluded, parseExclusionList, SELF_WINDOWS, SYSTEM_APPS } from './exclusion.js';
+export { DEFAULT_PLAYBACK_LIST, parsePlaybackList, playbackMatch } from './playback.js';
 export { runSensor } from './sensor-host.js';
 export { computePins, pinError, SENSOR_CWD } from './pins.js';
 export { grantFor, loadProjector, manifestError, runProjector } from './projector-host.js';

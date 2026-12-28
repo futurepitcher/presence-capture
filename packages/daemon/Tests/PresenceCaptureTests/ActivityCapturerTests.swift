@@ -131,4 +131,29 @@ final class ActivityCapturerTests: XCTestCase {
         capturer.flush()
         XCTAssertEqual(try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0), 1, "the activity wasn't written once the store was free")
     }
+
+    /// Paused for protected playback: noted once as excluded time that says so, with no app,
+    /// window or service, and the next change after it (capture resumed) noted as usual.
+    func testPlaybackIsNotedAsExcludedTimeWithNothingOfWhatPlayed() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try CaptureStore(path: dir.appendingPathComponent("store.sqlite").path, masterKey: SymmetricKey(size: .bits256))
+        var sensed = ActivityCapturer.Sensed(locked: false, idle: 0, app: ("TV", "com.apple.TV"), window: "Severance")
+        let capturer = ActivityCapturer(store: store, log: { _ in }) { sensed }
+        capturer.tick(fragments: [], seesScreen: true, playback: true)
+        capturer.tick(fragments: [], seesScreen: true, playback: true)
+        capturer.flush()
+        let rows = { try store.rows("SELECT capture_id, source_app FROM capture_event ORDER BY sequence") }
+        XCTAssertEqual(try rows().count, 1, "playback is noted once, not every tick")
+        let paused = try XCTUnwrap(rows().first)
+        XCTAssertNil(paused.optionalText(1), "the app that played was kept")
+        let text = try XCTUnwrap(store.contentText(paused.text(0)))
+        XCTAssertEqual(text, #"{"excluded":true,"playback":true,"state":"active"}"#)
+        XCTAssertFalse(text.contains("Severance") || text.contains("TV"), "what played was kept")
+        sensed = .init(locked: false, idle: 0, app: ("Notes", "com.apple.Notes"), window: "Plans")
+        capturer.reset()
+        capturer.tick(fragments: [], seesScreen: true)
+        capturer.flush()
+        XCTAssertEqual(try rows().count, 2, "capture resuming is the next change")
+    }
 }

@@ -125,6 +125,12 @@ off **Hear the Microphone** and **Hear System Audio**, to keep it out
 - **What it skips:** **Edit Excluded Apps and Windows…** opens your list, one
   line each. A line matches an app's name or a window's title, in any case.
   Saved changes apply within a few seconds.
+- **Streaming video:** while Netflix, Prime Video, Disney+, the Apple TV app or
+  another streaming service is on screen, everything pauses: screen, hearing,
+  activity and sensors. Nothing heard while one played is kept, and the menu
+  says "Paused while video plays" until it's gone. **Edit Streaming Apps and
+  Sites…** opens the list (apps, sites and browser tab titles), and **Pause
+  While Video Plays** turns it off.
 - **What leaves the Mac:** nothing you captured. **Check for Updates…** is the
   one request the app makes, and only when you choose it. When hearing is on,
   macOS downloads Apple's speech model for your language once, through its own
@@ -134,7 +140,7 @@ off **Hear the Microphone** and **Hear System Audio**, to keep it out
 
 - **Pause** in the menu stops capturing and hearing. It becomes **Resume**. The
   top line of the menu says what the app is doing: "Capturing", "Paused",
-  "Waiting (locked)", and so on.
+  "Paused while video plays", "Waiting (locked)", and so on.
 - **Forget the Last 15 Minutes…** and **Forget the Last Hour…** erase that stretch
   from disk, with everything derived from it. The app asks first, because it
   can't be undone. From a terminal, `pcap forget 15m` does the same

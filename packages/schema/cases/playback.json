@@ -1,0 +1,239 @@
+{
+  "_": "Protected playback (Netflix, Prime Video and the like): while one is on screen nothing is captured, and nothing heard while one played is kept. Every implementation gives these answers; the reference (src/playback.js) and the macOS daemon both test against this file. The list is the person's: `kind: value` a line (app, domain, title, browser), '#' starts a note, lower-cased, unknown kinds and empty values skipped, domains stripped to their host without www. An app rule matches the app in front or any window on screen by bundle ID; a domain rule matches the host of the page in front or any subdomain of it; a title rule matches any on-screen window of a listed browser whose title contains it, except the window in front when its address is known (the address decides). Rules are tried in that order. A list that exists but cannot be read is not an empty one: capture is held until it can be read (fail closed). Bundle IDs marked unverified in the default list are guesses.",
+  "parse": [
+    {
+      "text": "# mine\napp: com.Example.Player\nDomain: https://www.Stream.example/watch?v=1  # a note\ntitle:   Stream Example \nbrowser: com.apple.Safari\nfoo: bar\napp:\nno colon here\n",
+      "list": {
+        "apps": [
+          "com.example.player"
+        ],
+        "domains": [
+          "stream.example"
+        ],
+        "titles": [
+          "stream example"
+        ],
+        "browsers": [
+          "com.apple.safari"
+        ]
+      }
+    },
+    {
+      "text": "",
+      "list": {
+        "apps": [],
+        "domains": [],
+        "titles": [],
+        "browsers": []
+      }
+    },
+    {
+      "text": "app: a.b\napp: A.B\n",
+      "list": {
+        "apps": [
+          "a.b"
+        ],
+        "domains": [],
+        "titles": [],
+        "browsers": []
+      }
+    }
+  ],
+  "default_list": {
+    "apps": [
+      "com.apple.tv",
+      "com.amazon.aiv.aivapp",
+      "com.netflix.netflix",
+      "com.disney.disneyplus",
+      "com.wbd.stream",
+      "com.hulu.plus"
+    ],
+    "domains": [
+      "netflix.com",
+      "primevideo.com",
+      "disneyplus.com",
+      "max.com",
+      "hbomax.com",
+      "hulu.com",
+      "tv.apple.com",
+      "peacocktv.com",
+      "paramountplus.com"
+    ],
+    "titles": [
+      "netflix",
+      "prime video",
+      "disney+",
+      "hbo max",
+      "hulu",
+      "apple tv+"
+    ],
+    "browsers": [
+      "com.apple.safari",
+      "com.apple.safaritechnologypreview",
+      "com.google.chrome",
+      "com.google.chrome.canary",
+      "org.mozilla.firefox",
+      "com.microsoft.edgemac",
+      "com.brave.browser",
+      "company.thebrowser.browser",
+      "company.thebrowser.dia",
+      "com.operasoftware.opera",
+      "com.vivaldi.vivaldi"
+    ]
+  },
+  "cases": [
+    {
+      "why": "the Apple TV app in front",
+      "front": {
+        "bundle": "com.apple.TV",
+        "title": "Severance"
+      },
+      "windows": [],
+      "match": {
+        "by": "app",
+        "rule": "com.apple.tv"
+      }
+    },
+    {
+      "why": "the Prime Video app on screen behind the app in front",
+      "front": {
+        "bundle": "com.apple.Notes",
+        "title": "Plans"
+      },
+      "windows": [
+        {
+          "bundle": "com.amazon.aiv.AIVApp",
+          "title": "Prime Video"
+        }
+      ],
+      "match": {
+        "by": "app",
+        "rule": "com.amazon.aiv.aivapp"
+      }
+    },
+    {
+      "why": "Netflix in the browser in front, by its address",
+      "front": {
+        "bundle": "com.google.Chrome",
+        "title": "Netflix",
+        "url": "https://www.netflix.com/watch/81234567?trackId=1"
+      },
+      "windows": [],
+      "match": {
+        "by": "domain",
+        "rule": "netflix.com"
+      }
+    },
+    {
+      "why": "a subdomain of a listed site",
+      "front": {
+        "bundle": "com.apple.Safari",
+        "title": "Max",
+        "url": "https://play.max.com/video/watch/abc"
+      },
+      "windows": [],
+      "match": {
+        "by": "domain",
+        "rule": "max.com"
+      }
+    },
+    {
+      "why": "a site that only ends in a listed domain's letters is not it",
+      "front": {
+        "bundle": "com.apple.Safari",
+        "title": "Home",
+        "url": "https://notnetflix.com/"
+      },
+      "windows": [],
+      "match": null
+    },
+    {
+      "why": "a page that mentions Netflix in its path is not Netflix",
+      "front": {
+        "bundle": "com.apple.Safari",
+        "title": "Search",
+        "url": "https://www.google.com/search?q=netflix.com"
+      },
+      "windows": [],
+      "match": null
+    },
+    {
+      "why": "a Netflix tab in a browser window behind, by its title",
+      "front": {
+        "bundle": "com.microsoft.VSCode",
+        "title": "main.swift"
+      },
+      "windows": [
+        {
+          "bundle": "com.google.Chrome",
+          "title": "Netflix"
+        }
+      ],
+      "match": {
+        "by": "title",
+        "rule": "netflix"
+      }
+    },
+    {
+      "why": "a Prime Video tab, by its title, in any case",
+      "front": {
+        "bundle": "company.thebrowser.Browser",
+        "title": "Watch Fallout | PRIME VIDEO"
+      },
+      "windows": [],
+      "match": {
+        "by": "title",
+        "rule": "prime video"
+      }
+    },
+    {
+      "why": "a search for Netflix in the browser in front: its address decides, not its title",
+      "front": {
+        "bundle": "com.google.Chrome",
+        "title": "netflix - Google Search",
+        "url": "https://www.google.com/search?q=netflix"
+      },
+      "windows": [],
+      "match": null
+    },
+    {
+      "why": "a title outside a browser is not playback (a note about Netflix)",
+      "front": {
+        "bundle": "com.apple.Notes",
+        "title": "Netflix ideas"
+      },
+      "windows": [],
+      "match": null
+    },
+    {
+      "why": "an address that isn't a page gives no domain",
+      "front": {
+        "bundle": "com.apple.Safari",
+        "title": "Start",
+        "url": "not a url"
+      },
+      "windows": [],
+      "match": null
+    },
+    {
+      "why": "nothing on screen",
+      "front": {},
+      "windows": [],
+      "match": null
+    },
+    {
+      "why": "an ordinary window",
+      "front": {
+        "bundle": "com.todesktop.230313mzl4w4u92",
+        "title": "Cursor"
+      },
+      "windows": [
+        {
+          "bundle": "com.tinyspeck.slackmacgap",
+          "title": "Slack"
+        }
+      ],
+      "match": null
+    }
+  ]
+}

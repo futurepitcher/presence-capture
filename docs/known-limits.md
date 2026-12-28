@@ -12,6 +12,16 @@ or because it can't be fixed from inside the app.
   to a window: a call in an excluded app is still heard. Pause, or turn hearing
   off in the menu, to keep it out. If the list can't be read, nothing is
   captured at all, hearing included, until it can be.
+- **Streaming video is recognized by what's on screen, not by its DRM.** macOS
+  has no public way to ask whether protected video is playing, so capture
+  pauses while a listed app has a window on screen, the page in front is on a
+  listed site, or a browser window's title has listed words. Playback in a
+  hidden or minimized app, or in a background tab of a window showing another
+  tab, isn't seen, and what the Mac plays then is heard. Pausing starts at the
+  next look (every 5 seconds, and at once when another app comes to the
+  front); what was heard since the last look that saw nothing playing is
+  dropped. A TV in the room is heard by the microphone like any voice. Some
+  default bundle IDs are unverified guesses, marked in the list.
 - **OCR reads what's drawn.** Accessibility text skips secure text fields.
   When a window's text has to be read by OCR instead, whatever is drawn is
   read: a password field normally shows dots, but one shown in clear (a "show

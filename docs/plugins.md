@@ -95,8 +95,8 @@ The same gate that the built-in sensors use
    it under a key of its own, like any capture.
 
 Two more rules:
-- **While capture is held** (paused, locked), what a sensor sends is dropped, not
-  queued. In the app, the same happens while your exclusion list can't be read.
+- **While capture is held** (paused, locked, or streaming video on screen), what
+  a sensor sends is dropped, not queued. In the app, the same happens while your exclusion list can't be read.
 - **A capture stamped inside a revoked time range is refused**, as the store
   refuses any ([revocation.md](revocation.md)). The host counts it as `refused`.
 

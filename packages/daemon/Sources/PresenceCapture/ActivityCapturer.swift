@@ -38,7 +38,11 @@ final class ActivityCapturer {
     /// Called on each tick while capturing, and while locked; `fragments` is the user's exclusion
     /// list. Without Screen Recording there are no window titles, so a window excluded by its title
     /// can't be told apart: nothing but the lock is noted until there are.
-    func tick(fragments: [String], seesScreen: Bool) {
+    ///
+    /// `playback`: capture is paused because protected playback (Netflix and the like) is on
+    /// screen. Noted as excluded time that says so, with no app, window or service: an agent can
+    /// see that capture paused for video, and when it resumed (the next change), never what played.
+    func tick(fragments: [String], seesScreen: Bool, playback: Bool = false) {
         // When it was seen, taken before anything is read: a Forget that lands while it's read
         // forgets a moment that includes this, and the store refuses it, rather than taking it
         // stamped after the Forget.
@@ -52,9 +56,12 @@ final class ActivityCapturer {
         let app = sensed.locked ? nil : sensed.app
         let window = sensed.locked ? "" : sensed.window
 
-        let excluded = state == "locked" || app.map { Exclusion.isExcluded(app: $0.name, window: window, fragments: fragments) } ?? false
+        let pausedForPlayback = playback && state != "locked"
+        let excluded = pausedForPlayback || state == "locked" || app.map { Exclusion.isExcluded(app: $0.name, window: window, fragments: fragments) } ?? false
         // The same shape the fake sensor writes (packages/schema/src/fake-sensor.js).
-        let content: [String: Any] = excluded
+        let content: [String: Any] = pausedForPlayback
+            ? ["state": state, "excluded": true, "playback": true]
+            : excluded
             ? ["state": state, "excluded": true]
             : ["app": app?.name ?? "", "window": Redact.redact(window), "state": state]
         guard let text = try? String(decoding: JSONSerialization.data(withJSONObject: content, options: [.sortedKeys]), as: UTF8.self) else { return }
