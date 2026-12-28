@@ -18,6 +18,7 @@ final class ActivityCapturer {
     }
 
     private let store: CaptureStore
+    private let holding: HoldState
     private let log: @Sendable (String) -> Void
     private let sense: () -> Sensed
     /// What was last written, and the writing itself, kept on a queue of their own: the store can
@@ -29,8 +30,9 @@ final class ActivityCapturer {
     /// Without input for this long, the person is idle.
     static let idleAfter: TimeInterval = 120
 
-    init(store: CaptureStore, log: @escaping @Sendable (String) -> Void, sense: @escaping () -> Sensed = ActivityCapturer.system) {
+    init(store: CaptureStore, holding: HoldState = HoldState(), log: @escaping @Sendable (String) -> Void, sense: @escaping () -> Sensed = ActivityCapturer.system) {
         self.store = store
+        self.holding = holding
         self.log = log
         self.sense = sense
     }
@@ -42,8 +44,11 @@ final class ActivityCapturer {
         // When it was seen, taken before anything is read: a Forget that lands while it's read
         // forgets a moment that includes this, and the store refuses it, rather than taking it
         // stamped after the Forget.
+        let start = holding.now
         let observedAt = Date()
         let sensed = sense()
+        // The app still records a lock marker, which has neither an app nor a window.
+        guard !start.held || sensed.locked else { return }
         if !seesScreen && !sensed.locked {
             queue.async { self.last = nil }
             return
@@ -63,8 +68,16 @@ final class ActivityCapturer {
         queue.async { [self] in
             guard text != last else { return }
             do {
-                try store.append(capture)
+                // A window can be waiting for the writer when Pause or sleep begins.
+                // Resume permits a fresh tick, never a sample from before the hold.
+                try store.append(capture) {
+                    let now = holding.now
+                    return now.holds == start.holds && (!now.held || state == "locked")
+                }
                 last = text
+            } catch StoreError.notAdmitted {
+                // Expected cancellation, not a storage error.
+                return
             } catch StoreError.revoked {
                 log("append.refused_revoked kind=activity")
             } catch {

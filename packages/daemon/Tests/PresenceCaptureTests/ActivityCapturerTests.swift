@@ -46,6 +46,46 @@ final class ActivityCapturerTests: XCTestCase {
         XCTAssertEqual(try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0), 1)
     }
 
+    func testHoldingAndResumingWhileTheStoreIsBusyDiscardsTheOldActivity() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try CaptureStore(path: dir.appendingPathComponent("store.sqlite").path, masterKey: SymmetricKey(size: .bits256))
+        let holding = HoldState()
+        let log = Lines()
+        var locked = false
+        let capturer = ActivityCapturer(store: store, holding: holding, log: { log.write($0) }) {
+            .init(locked: locked, idle: 0, app: ("Notes", "com.apple.Notes"), window: "Plans")
+        }
+        func count() throws -> Int? { try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0) }
+
+        store.lock.withLock {
+            capturer.tick(fragments: [], seesScreen: true)
+            holding.set(true)
+            capturer.reset()
+            holding.set(false)
+        }
+        capturer.flush()
+        XCTAssertEqual(try count(), 0)
+        XCTAssertTrue(log.lines.isEmpty)
+
+        // A fresh observation of the same window is eligible once again.
+        capturer.tick(fragments: [], seesScreen: true)
+        capturer.flush()
+        XCTAssertEqual(try count(), 1)
+        holding.set(true)
+        capturer.reset()
+        capturer.tick(fragments: [], seesScreen: true)
+        capturer.flush()
+        XCTAssertEqual(try count(), 1)
+
+        // A lock marker never includes the app or its window.
+        locked = true
+        capturer.tick(fragments: [], seesScreen: false)
+        capturer.flush()
+        XCTAssertEqual(try count(), 2)
+        XCTAssertNil(try store.rows("SELECT source_app FROM capture_event ORDER BY sequence DESC LIMIT 1").first?.optionalText(0))
+    }
+
     /// Quitting with a write waiting on a busy store: the main thread isn't held; the app goes once
     /// the write is done.
     func testQuittingNeverWaitsOnTheMainThreadForABusyStore() throws {

@@ -127,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let store = try CaptureStore(path: home + "/store.sqlite", masterKey: try Keychain.masterKey(storeExists: storeExists, log: log.write))
             let capturer = ScreenCapturer(store: store, holding: screenHold, log: log.write)
             (self.store, self.capturer) = (store, capturer)
-            activity = ActivityCapturer(store: store, log: log.write)
+            activity = ActivityCapturer(store: store, holding: screenHold, log: log.write)
             if #available(macOS 26, *) {
                 let defaults = self.defaults
                 let exclusionsReadable = self.exclusionsReadable
