@@ -1,6 +1,6 @@
 {
   "name": "@presence-capture/schema",
-  "version": "0.1.0-draft",
+  "version": "0.1.0",
   "description": "Capture schema specification, migration lineage, and conformance suite",
   "license": "Apache-2.0",
   "type": "module",

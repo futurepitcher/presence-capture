@@ -1,4 +1,4 @@
-"""Python bindings for the capture schema (v0.1.0-draft).
+"""Python bindings for the capture schema (v0.1.0).
 
 Mirrors src/types.d.ts. Hand-written for the draft; both move to generation
 from a single source once the spec freezes.

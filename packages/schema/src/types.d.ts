@@ -1,7 +1,7 @@
 /**
  * TypeScript bindings for the capture schema.
  *
- * Generated-by-hand for v0.1.0-draft. Once the spec freezes these move to
+ * Generated-by-hand for v0.1.0. Once the spec freezes these move to
  * generation from a single source alongside the Python models.
  */
 

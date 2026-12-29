@@ -7,7 +7,7 @@ Spec: [`docs/spec/SCHEMA.md`](../../docs/spec/SCHEMA.md).
 
 ## Status
 
-v0.1.0-draft. The spec is normative for v0.1 and may change until 1.0.0.
+v0.1.0. The spec is normative for v0.1 and may change until 1.0.0.
 
 ## Run the conformance suite
 
