@@ -96,6 +96,7 @@ ships it.
 | [`packages/schema`](packages/schema) | The specification, migrations and conformance suite: **the standard**. Zero dependencies. The store layer checks any implementation through a [driver](docs/spec/DRIVER.md) |
 | [`packages/daemon`](packages/daemon) | The macOS app, with `pcap-mcp` (the MCP server) and `pcap` (the command line) inside it. Its store passes the same suite |
 | [`packages/mcp`](packages/mcp) | The reference MCP server. It and `pcap-mcp` pass the same MCP conformance |
+| [`packages/work`](packages/work) | Experimental: what changed in a document, which pages were read, and what each belongs to, worked out from captures and never stored |
 
 **Try the spec without a Mac:** `npm install && npm test` (Node 22.13 or later,
 no third-party dependencies). `packages/schema/bin/replay-fixture.js` fills a
