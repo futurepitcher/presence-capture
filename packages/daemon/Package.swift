@@ -12,6 +12,7 @@ let package = Package(
         .executable(name: "pcap-driver", targets: ["PcapDriver"]),
         .executable(name: "pcap-mcp", targets: ["PcapMCP"]),
         .executable(name: "pcap", targets: ["PcapCLI"]),
+        .executable(name: "pcap-topics", targets: ["PcapTopics"]),
         .library(name: "CaptureStore", targets: ["CaptureStore"]),
     ],
     targets: [
@@ -31,6 +32,8 @@ let package = Package(
         .executableTarget(name: "PcapMCP", dependencies: ["CaptureStore", "CaptureRecall"]),
         // pcap, the command line: grants, egress, forget, check, connect. A writer, in the app's bundle.
         .executableTarget(name: "PcapCLI", dependencies: ["CaptureStore", "CaptureConnect"]),
+        // pcap-topics: a few words for a stretch of work, from Apple's on-device model. Opens no store.
+        .executableTarget(name: "PcapTopics", dependencies: ["CaptureCore"]),
         .testTarget(name: "CaptureStoreTests", dependencies: ["CaptureStore"]),
         .testTarget(name: "CaptureCoreTests", dependencies: ["CaptureCore"]),
         .testTarget(name: "PresenceCaptureTests", dependencies: ["PresenceCapture", "CaptureStore"]),

@@ -21,6 +21,7 @@ VERSION="${PRESENCE_CAPTURE_VERSION:-0.1.0}"
 swift build -c release --package-path "${SCRIPT_DIR}" --product PresenceCapture
 swift build -c release --package-path "${SCRIPT_DIR}" --product pcap-mcp
 swift build -c release --package-path "${SCRIPT_DIR}" --product pcap
+swift build -c release --package-path "${SCRIPT_DIR}" --product pcap-topics
 BIN_DIR="$(swift build -c release --package-path "${SCRIPT_DIR}" --show-bin-path)"
 
 rm -rf "${APP}"
@@ -30,6 +31,8 @@ cp "${BIN_DIR}/PresenceCapture" "${APP}/Contents/MacOS/PresenceCapture"
 cp "${BIN_DIR}/pcap-mcp" "${APP}/Contents/MacOS/pcap-mcp"
 # The command line: a writer, trusted by the Keychain item as the app is (MasterKeyItem v2).
 cp "${BIN_DIR}/pcap" "${APP}/Contents/MacOS/pcap"
+# Topic lines from the on-device model, for readers that ask for them. Opens no store.
+cp "${BIN_DIR}/pcap-topics" "${APP}/Contents/MacOS/pcap-topics"
 cat > "${APP}/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -53,6 +56,7 @@ plutil -lint "${APP}/Contents/Info.plist" >/dev/null
 
 codesign --force --options runtime --sign "${IDENTITY}" "${APP}/Contents/MacOS/pcap-mcp"
 codesign --force --options runtime --sign "${IDENTITY}" "${APP}/Contents/MacOS/pcap"
+codesign --force --options runtime --sign "${IDENTITY}" "${APP}/Contents/MacOS/pcap-topics"
 codesign --force --options runtime --entitlements "${SCRIPT_DIR}/PresenceCapture.entitlements" --sign "${IDENTITY}" "${APP}"
 codesign --verify --strict "${APP}"
 echo "built: ${APP} (signed: ${IDENTITY})"
