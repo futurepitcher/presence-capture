@@ -163,7 +163,12 @@ final class DictationTests: XCTestCase {
             return unreadable ? nil : before
         }
         func restore(_ items: [[String: Data]]) { self.items = items; changeCount += 1 }
-        func write(_ text: String) { items = [["public.utf8-plain-text": Data(text.utf8)]]; changeCount += 1; writes += 1 }
+        @discardableResult func write(_ text: String) -> (success: Bool, ownedChangeCount: Int?) {
+            items = [["public.utf8-plain-text": Data(text.utf8)]]
+            changeCount += 1
+            writes += 1
+            return (true, changeCount)
+        }
     }
 
     /// Runs scheduled work when told, in time order, as the main run loop would.
@@ -181,19 +186,32 @@ final class DictationTests: XCTestCase {
         }
     }
 
+    func testFailedPasteDoesNotRestoreOverANewerCopy() {
+        let board = FakePasteboard(), later = Later()
+        let paster = ClipboardPaster(pasteboard: board, paste: {
+            board.write("new copy")
+            return false
+        }, schedule: later.schedule)
+        var results: [Bool?] = []
+        paster.paste("draft", done: { results.append($0) })
+        XCTAssertEqual(results, [nil])
+        XCTAssertEqual(board.text, "new copy")
+        XCTAssertTrue(later.waiting.isEmpty)
+    }
+
     func testAPasteRestoresTheClipboardOnlyWhileItHoldsTheDictation() {
         let board = FakePasteboard(), later = Later()
         var pasted: [String?] = []
-        let paster = ClipboardPaster(pasteboard: board, paste: { pasted.append(board.text) }, schedule: later.schedule)
+        let paster = ClipboardPaster(pasteboard: board, paste: { pasted.append(board.text); return true }, schedule: later.schedule)
         var restored: Bool?
-        paster.paste("dictated") { restored = $0 }
+        paster.paste("dictated", done: { restored = $0 })
         XCTAssertEqual(pasted, ["dictated"])
         later.advance(to: 1)
         XCTAssertEqual(restored, true)
         XCTAssertEqual(board.text, "the person's")
 
         // Something else copies before the restore: it's left as it is.
-        paster.paste("again") { restored = $0 }
+        paster.paste("again", done: { restored = $0 })
         board.write("copied meanwhile")
         later.advance(to: 3)
         XCTAssertEqual(restored, false)
@@ -203,7 +221,7 @@ final class DictationTests: XCTestCase {
     func testAPasteWaitingItsTurnIsCheckedWhenItsMadeAndQuitPutsTheClipboardBack() {
         let board = FakePasteboard(), later = Later()
         var pasted: [String?] = []
-        let paster = ClipboardPaster(pasteboard: board, paste: { pasted.append(board.text) }, schedule: later.schedule)
+        let paster = ClipboardPaster(pasteboard: board, paste: { pasted.append(board.text); return true }, schedule: later.schedule)
         var allowed = true
         var second: Bool?? = .none
         paster.paste("first")
@@ -224,7 +242,7 @@ final class DictationTests: XCTestCase {
     func testTheClipboardIsSavedBeforeTheCheckSoNothingThatWaitsComesBetweenTheCheckAndThePaste() {
         let board = FakePasteboard(), later = Later()
         var pasted = 0
-        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1 }, schedule: later.schedule)
+        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1; return true }, schedule: later.schedule)
         // While the clipboard is being read, the person moves to a password field: the check, asked
         // after, sees it.
         var secure = false
@@ -249,7 +267,7 @@ final class DictationTests: XCTestCase {
     func testSomethingCopiedWhileTheClipboardIsReadIsLeftAsItIs() {
         let board = FakePasteboard(), later = Later()
         var pasted = 0
-        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1 }, schedule: later.schedule)
+        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1; return true }, schedule: later.schedule)
         // The read returns what was there before; something copies during it.
         board.reading = { board.write("copied meanwhile") }
         var made: Bool?? = .none
@@ -264,7 +282,7 @@ final class DictationTests: XCTestCase {
     func testAClipboardThatCantBeSavedWholeIsNotTouched() {
         let board = FakePasteboard(), later = Later()
         var pasted = 0
-        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1 }, schedule: later.schedule)
+        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1; return true }, schedule: later.schedule)
         board.unreadable = true
         var made: Bool?? = .none
         paster.paste("dictated", done: { made = .some($0) })
@@ -276,7 +294,7 @@ final class DictationTests: XCTestCase {
     func testAPasteWaitsWhileADictationIsBeingHeard() {
         let board = FakePasteboard(), later = Later()
         var pasted = 0
-        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1 }, schedule: later.schedule)
+        let paster = ClipboardPaster(pasteboard: board, paste: { pasted += 1; return true }, schedule: later.schedule)
         var hearing = true
         paster.waitWhile = { hearing }
         paster.paste("dictated")
@@ -293,7 +311,7 @@ final class DictationTests: XCTestCase {
     func testTwoOverlappingPastesLeaveThePersonsClipboardNotADictation() {
         let board = FakePasteboard(), later = Later()
         var pasted: [String?] = []
-        let paster = ClipboardPaster(pasteboard: board, paste: { pasted.append(board.text) }, schedule: later.schedule)
+        let paster = ClipboardPaster(pasteboard: board, paste: { pasted.append(board.text); return true }, schedule: later.schedule)
         paster.paste("first")
         later.advance(to: 0.1)
         paster.paste("second")

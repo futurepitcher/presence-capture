@@ -168,11 +168,24 @@ final class Inserter {
         case paste
     }
 
+    /// A cancelled dictation returns nil. Otherwise it returns how to end the wait.
+    typealias Enqueue = () -> (() -> Void)?
+
     /// `done` (on the main thread) hears how, or nil when it wasn't typed in: `check` said no, or
     /// `proceed` did just before the field would have been changed.
     func type(_ text: String, into element: AXElement?, check: @escaping (@escaping (Bool) -> Void) -> Void,
-              proceed: @escaping () -> Bool, done: @escaping (Way?) -> Void) {
-        let pasteIt = { [paster] in paster.paste(text, check: check) { done($0 == nil ? nil : .paste) } }
+              proceed: @escaping () -> Bool, enqueue: @escaping Enqueue, done: @escaping (Way?) -> Void) {
+        let pasteIt = { [paster] in
+            guard let endWait = enqueue() else { return done(nil) }
+            paster.paste(text, check: { answer in
+                check { allowed in
+                    // The clipboard owner can keep the paste alive for 750 ms after posting it.
+                    // It must leave the queue before posting or Pause could offer it twice.
+                    endWait()
+                    answer(allowed)
+                }
+            }) { done($0 == nil ? nil : .paste) }
+        }
         guard let element else { return pasteIt() }
         check { allowed in
             guard allowed else { return done(nil) }
@@ -214,13 +227,16 @@ final class Inserter {
     }
 
     /// ⌘V, posted as the keyboard would (needs Accessibility).
-    static func postPaste() {
-        let source = CGEventSource(stateID: .hidSystemState)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: down)
-            event?.flags = .maskCommand
-            event?.post(tap: .cghidEventTap)
-        }
+    static func postPaste() -> Bool {
+        let key = CGKeyCode(kVK_ANSI_V)
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else { return false }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+        return true
     }
 }
 
@@ -255,11 +271,12 @@ final class SystemClipboard: Clipboard {
         })
     }
 
-    func write(_ text: String) {
-        board.clearContents()
+    func write(_ text: String) -> (success: Bool, ownedChangeCount: Int?) {
         let item = NSPasteboardItem()
-        item.setString(text, forType: .string)
-        item.setData(Data(), forType: Self.transient)
-        board.writeObjects([item])
+        guard item.setString(text, forType: .string),
+              item.setData(Data(), forType: Self.transient) else { return (false, nil) }
+        let cleared = board.clearContents()
+        guard board.changeCount == cleared, board.writeObjects([item]) else { return (false, cleared) }
+        return (true, board.changeCount)
     }
 }

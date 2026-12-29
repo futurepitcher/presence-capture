@@ -9,8 +9,8 @@ public protocol Clipboard: AnyObject {
     func snapshot() -> [[String: Data]]?
     /// Puts items back as they were.
     func restore(_ items: [[String: Data]])
-    /// Replaces what's there with `text`.
-    func write(_ text: String)
+    /// Replaces what's there with `text`. A failed write can still own a cleared clipboard.
+    func write(_ text: String) -> (success: Bool, ownedChangeCount: Int?)
 }
 
 /// Typing text in by pasting, without losing the person's clipboard (R2b). One paste at a time: the
@@ -24,9 +24,17 @@ public final class ClipboardPaster {
     public static let restoreAfter: TimeInterval = 0.75
 
     private let pasteboard: Clipboard
-    private let paste: () -> Void
+    private let paste: () -> Bool
     private let schedule: (TimeInterval, @escaping () -> Void) -> Void
-    private var queue: [(text: String, check: (@escaping (Bool) -> Void) -> Void, done: (Bool?) -> Void)] = []
+    private struct Request {
+        let generation = UUID()
+        let id: UUID?
+        let text: String
+        let check: (@escaping (Bool) -> Void) -> Void
+        let done: (Bool?) -> Void
+    }
+    private var queue: [Request] = []
+    private var checking: Request?
     /// The restore waiting for its time, to run at once when asked (quitting).
     private var restoreNow: (() -> Void)?
     /// Quitting: nothing more is pasted, whatever a check still to answer says.
@@ -38,8 +46,8 @@ public final class ClipboardPaster {
     public var waitWhile: () -> Bool = { false }
     static let waitStep: TimeInterval = 0.1
 
-    /// `paste` posts ⌘V; `schedule` runs a closure after a delay.
-    public init(pasteboard: Clipboard, paste: @escaping () -> Void,
+    /// `paste` reports whether ⌘V was posted. `schedule` runs a closure after a delay.
+    public init(pasteboard: Clipboard, paste: @escaping () -> Bool,
                 schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void) {
         self.pasteboard = pasteboard
         self.paste = paste
@@ -56,19 +64,32 @@ public final class ClipboardPaster {
     /// this one. `done` hears nil when it wasn't made (`check` said no, or the clipboard couldn't be
     /// saved, or changed), else whether the person's clipboard was put back (false when something
     /// else copied meanwhile, and it was left as it is).
-    public func paste(_ text: String, check: @escaping (@escaping (Bool) -> Void) -> Void = { $0(true) },
+    public func paste(_ text: String, id: UUID? = nil, check: @escaping (@escaping (Bool) -> Void) -> Void = { $0(true) },
                       done: @escaping (Bool?) -> Void = { _ in }) {
         guard !stopped else { return done(nil) }
-        queue.append((text, check, done))
+        queue.append(Request(id: id, text: text, check: check, done: done))
+        next()
+    }
+
+    /// Release an unposted request (Delete), or all of them (Pause). A queued request never
+    /// reaches the clipboard and a late check can no longer authorize the write. A paste already
+    /// posted still owns its normal restoration window.
+    public func cancelWaiting(id: UUID? = nil) {
+        var dropped = queue.filter { id == nil || $0.id == id }
+        queue.removeAll { id == nil || $0.id == id }
+        if let active = checking, id == nil || active.id == id {
+            checking = nil
+            busy = false
+            dropped.append(active)
+        }
+        for request in dropped { request.done(nil) }
         next()
     }
 
     /// Puts back now a clipboard waiting for its time, and drops pastes not yet made (quitting).
     public func finishNow() {
         stopped = true
-        let waiting = queue
-        queue = []
-        for paste in waiting { paste.done(nil) }
+        cancelWaiting()
         restoreNow?()
     }
 
@@ -82,24 +103,35 @@ public final class ClipboardPaster {
             }
         }
         busy = true
-        let (text, check, done) = queue.removeFirst()
+        let request = queue.removeFirst()
+        checking = request
         let savedAt = pasteboard.changeCount
-        guard let saved = pasteboard.snapshot(), pasteboard.changeCount == savedAt else {
+        let snapshot = pasteboard.snapshot()
+        guard checking?.generation == request.generation else { return }
+        guard let saved = snapshot, pasteboard.changeCount == savedAt else {
             // Not saved whole, or something copied while it was read: the clipboard isn't touched.
+            checking = nil
             busy = false
-            done(nil)
+            request.done(nil)
             return next()
         }
-        check { [self] allowed in
+        request.check { [self, generation = request.generation] allowed in
+            guard let active = checking, active.generation == generation else { return }
+            checking = nil
+            let done = active.done
             // Something copied while it was asked: what was saved isn't the clipboard now.
             guard allowed, !stopped, pasteboard.changeCount == savedAt else {
                 busy = false
                 done(nil)
                 return next()
             }
-            pasteboard.write(text)
-            let ours = pasteboard.changeCount
-            paste()
+            let write = pasteboard.write(active.text)
+            guard write.success, let ours = write.ownedChangeCount, pasteboard.changeCount == ours, paste() else {
+                if let ours = write.ownedChangeCount, pasteboard.changeCount == ours { pasteboard.restore(saved) }
+                busy = false
+                done(nil)
+                return next()
+            }
             var finished = false
             let restore = { [self] in
                 guard !finished else { return }

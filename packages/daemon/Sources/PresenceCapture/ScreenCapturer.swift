@@ -39,39 +39,41 @@ actor ScreenCapturer {
 
     /// Whether a window may be captured now: not held, and not locked (the windows behind the lock
     /// screen are still on screen to ScreenCaptureKit).
-    private var mayCapture: Bool { !holding.now.held && !screenLocked() }
+    private func mayCapture(since holds: Int) -> Bool {
+        holding.admitsScreen(since: holds) && !screenLocked()
+    }
 
     /// Still as the batch began: it may capture, it hasn't been held since (even if it was let go
     /// again: what was read across a Pause isn't kept), and the app is still in front.
     private func stillOn(_ pid: pid_t, since holds: Int) -> Bool {
-        let now = holding.now
-        return !now.held && now.holds == holds && !screenLocked() && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        mayCapture(since: holds) && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
     }
 
     /// One capture, unless the last is still under way or there's no permission to see the screen.
     /// `fragments` is the user's exclusion list, already read: nil when it couldn't be, and then
     /// nothing is captured.
-    func tick(fragments: [String]?) async {
-        guard let fragments, !busy, CGPreflightScreenCaptureAccess(), mayCapture else { return }
+    func tick(fragments: [String]?, scheduledAt holds: Int) async {
+        guard let fragments, !busy, mayCapture(since: holds), CGPreflightScreenCaptureAccess() else { return }
         busy = true
         defer { busy = false }
         do {
-            try await capture(fragments: fragments)
+            try await capture(fragments: fragments, since: holds)
         } catch {
             log("capture.failed \(String(describing: type(of: error)))")
         }
     }
 
-    private func capture(fragments: [String]) async throws {
-        guard let front = NSWorkspace.shared.frontmostApplication, let app = front.localizedName else { return }
+    private func capture(fragments: [String], since holds: Int) async throws {
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid(),
+              let app = front.localizedName else { return }
         if Exclusion.isExcluded(app: app, window: "", fragments: fragments) { return }
+        guard stillOn(front.processIdentifier, since: holds) else { return }
         let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
         let windows = content.windows.filter {
             $0.owningApplication?.processID == front.processIdentifier && $0.windowLayer == 0 && $0.isOnScreen
                 && $0.frame.width >= FrontWindow.minWidth && $0.frame.height >= FrontWindow.minHeight
         }
         let pid = front.processIdentifier
-        let holds = holding.now.holds
         // Remembered while a window is on screen at all, so switching apps and back keeps nothing twice.
         let onScreen = Set(content.windows.map(\.windowID))
         lastKept = lastKept.filter { onScreen.contains($0.key) }
@@ -90,6 +92,7 @@ actor ScreenCapturer {
             // lands while it's taken or read forgets a moment that includes this, and the store
             // refuses it, rather than taking it stamped after the Forget.
             let observedAt = Date()
+            guard stillOn(pid, since: holds) else { break }
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             // Locked, held or another app in front while it was taken (it may show what's behind the
             // lock screen): not kept, and the rest wait for the next tick.
@@ -100,6 +103,7 @@ actor ScreenCapturer {
             let hash = OCR.hash(image)
             // Unchanged since it was last kept: dropped, not stored (R7).
             if lastKept[window.windowID] == hash { continue }
+            guard stillOn(pid, since: holds) else { break }
             let focused = window.windowID == FrontWindow.of(Set(windows.map(\.windowID)), pid: pid, frontToBack: listedWindows())
             // The app's own text first, where it exposes it for this window: exact, and no OCR.
             // Only the focused window can be read this way, and only what's visible in it.
@@ -112,6 +116,7 @@ actor ScreenCapturer {
                 axReads += 1
             }
             if text == nil {
+                guard stillOn(pid, since: holds) else { break }
                 let started = Date()
                 text = try OCR.read(image).map(\.text).joined(separator: "\n")
                 reads += 1
@@ -143,8 +148,8 @@ actor ScreenCapturer {
                 try store.append(NewCapture(
                     capturedAt: observedAt, captureType: "screen_text", source: "screen", sourceApp: front.bundleIdentifier ?? app,
                     sourceUrl: url, contentText: Redact.redact(text), extraction: extraction)) {
-                    let now = holding.now
-                    return !now.held && now.holds == holds && !screenLocked() && NSWorkspace.shared.frontmostApplication?.processIdentifier == stillPid
+                    holding.admitsScreen(since: holds) && !screenLocked() && CGPreflightScreenCaptureAccess() &&
+                        NSWorkspace.shared.frontmostApplication?.processIdentifier == stillPid
                 }
             } catch StoreError.revoked {
                 log("append.refused_revoked kind=screen")
@@ -214,12 +219,26 @@ final class HoldState: @unchecked Sendable {
     private var held = false
     private var holds = 0
 
-    func set(_ held: Bool) {
+    /// Only a manual Pause can drain prior activity. A session interruption invalidates it
+    /// even if the screen was already paused when the interruption arrived.
+    private var interrupted = false
+    private var interruptions = 0
+
+    func set(_ held: Bool, manualPause: Bool = false) {
         lock.withLock {
             if held && !self.held { holds += 1 }
+            let interrupt = held && !manualPause
+            if interrupt && !interrupted { interruptions += 1 }
+            interrupted = interrupt
             self.held = held
         }
     }
 
-    var now: (held: Bool, holds: Int) { lock.withLock { (held, holds) } }
+    func admitsScreen(since start: Int) -> Bool {
+        lock.withLock { !held && holds == start }
+    }
+
+    var now: (held: Bool, holds: Int, interruptions: Int) {
+        lock.withLock { (held, holds, interruptions) }
+    }
 }

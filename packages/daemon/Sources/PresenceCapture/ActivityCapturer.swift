@@ -18,7 +18,9 @@ final class ActivityCapturer {
     }
 
     private let store: CaptureStore
+    private let holding: HoldState
     private let log: @Sendable (String) -> Void
+    private let stillPermitted: @Sendable ([String]) -> Bool
     private let sense: () -> Sensed
     /// What was last written, and the writing itself, kept on a queue of their own: the store can
     /// wait seconds for SQLite's lock, and the tick runs on the main thread, where locking, sleep and
@@ -29,25 +31,31 @@ final class ActivityCapturer {
     /// Without input for this long, the person is idle.
     static let idleAfter: TimeInterval = 120
 
-    init(store: CaptureStore, log: @escaping @Sendable (String) -> Void, sense: @escaping () -> Sensed = ActivityCapturer.system) {
+    init(store: CaptureStore, holding: HoldState = HoldState(),
+         stillPermitted: @escaping @Sendable ([String]) -> Bool = { _ in true },
+         log: @escaping @Sendable (String) -> Void, sense: @escaping () -> Sensed = ActivityCapturer.system) {
         self.store = store
+        self.holding = holding
         self.log = log
         self.sense = sense
+        self.stillPermitted = stillPermitted
     }
 
     /// Called on each tick while capturing, and while locked; `fragments` is the user's exclusion
     /// list. Without Screen Recording there are no window titles, so a window excluded by its title
     /// can't be told apart: nothing but the lock is noted until there are.
-    func tick(fragments: [String], seesScreen: Bool) {
+    func tick(fragments: [String], seesScreen: Bool, locked: Bool = false) {
         // When it was seen, taken before anything is read: a Forget that lands while it's read
         // forgets a moment that includes this, and the store refuses it, rather than taking it
         // stamped after the Forget.
+        let start = holding.now
+        guard locked || !start.held else { return }
+        guard locked || seesScreen else { return reset() }
         let observedAt = Date()
-        let sensed = sense()
-        if !seesScreen && !sensed.locked {
-            queue.async { self.last = nil }
-            return
-        }
+        // Never poll for app or window details to make a lock marker.
+        let sensed = locked ? Sensed(locked: true, idle: 0, app: nil, window: "") : sense()
+        // A sample must have finished before Pause to qualify for draining.
+        guard holding.now.holds == start.holds else { return }
         let state = sensed.locked ? "locked" : sensed.idle >= Self.idleAfter ? "idle" : "active"
         let app = sensed.locked ? nil : sensed.app
         let window = sensed.locked ? "" : sensed.window
@@ -63,8 +71,15 @@ final class ActivityCapturer {
         queue.async { [self] in
             guard text != last else { return }
             do {
-                try store.append(capture)
+                // Only previously observed, filtered activity drains on manual Pause.
+                // Session interruptions and the store's revocation rules still win.
+                try store.append(capture) {
+                    (state == "locked" || stillPermitted(fragments)) && holding.now.interruptions == start.interruptions
+                }
                 last = text
+            } catch StoreError.notAdmitted {
+                // Expected cancellation, not a storage error.
+                return
             } catch StoreError.revoked {
                 log("append.refused_revoked kind=activity")
             } catch {

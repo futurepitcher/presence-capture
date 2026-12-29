@@ -2,6 +2,105 @@ import AppKit
 import FoundationModels
 import SwiftUI
 
+/// Only the unsent text and the original field checks. No session audio or history reference.
+final class DictationDraft: ObservableObject {
+    enum State: Equatable {
+        case paused, ready, checking(UUID), retry
+    }
+
+    let origin: DictationSample
+    let released: DictationSample
+    let target: DictationSample
+    @Published var text: String
+    @Published var state: State = .paused
+    var paste: () -> Void = {}
+    var delete: () -> Void = {}
+
+    var canPaste: Bool { !text.isEmpty && (state == .ready || state == .retry) }
+    var checking: Bool {
+        if case .checking = state { return true }
+        return false
+    }
+
+    init(text: String, origin: DictationSample, released: DictationSample, target: DictationSample) {
+        self.text = text
+        (self.origin, self.released, self.target) = (origin, released, target)
+    }
+
+    func clear() {
+        state = .paused
+        text = ""
+        paste = {}
+        delete = {}
+    }
+}
+
+/// A click in the editor can give it keyboard focus. Merely showing it does not.
+private final class DraftPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var undoManager: UndoManager? { nil }
+}
+
+/// The editor needs keyboard focus when clicked. Paste needs it to stay in the destination.
+private struct DraftPasteButton: NSViewRepresentable {
+    let enabled: Bool
+    let paste: () -> Void
+
+    final class Control: NSButton {
+        var pasteDraft: () -> Void = {}
+        override var needsPanelToBecomeKey: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        @objc func performPaste() { pasteDraft() }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control(title: "Paste", target: nil, action: #selector(Control.performPaste))
+        button.target = button
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) {
+        button.isEnabled = enabled
+        button.pasteDraft = paste
+    }
+}
+
+@available(macOS 15, *)
+private struct DraftEditor: View {
+    @ObservedObject var draft: DictationDraft
+
+    private var hint: String {
+        switch draft.state {
+        case .paused: return "Resume capture to paste into the original field."
+        case .ready: return "Select the original field, then click Paste."
+        case .checking: return "Checking the original field…"
+        case .retry: return "Couldn’t paste. Select the original field and try again."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Dictation draft").font(.headline)
+            TextEditor(text: $draft.text)
+                .accessibilityLabel("Dictation draft")
+                .autocorrectionDisabled()
+                .writingToolsBehavior(.disabled)
+                .font(.body)
+                .frame(height: 70)
+                .disabled(draft.checking)
+            Text(hint).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+            HStack {
+                Button("Delete", role: .destructive, action: draft.delete)
+                Spacer()
+                DraftPasteButton(enabled: draft.canPaste, paste: draft.paste).fixedSize()
+            }
+        }
+        .padding(14)
+        .frame(width: 400)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 /// The small panel at the bottom of the screen while dictating (R2b). It never takes focus, so
 /// typing goes where it was going.
 final class DictationPanel: DictationShowing {
@@ -33,6 +132,33 @@ final class DictationPanel: DictationShowing {
         return panel
     }()
     private var hideLater: DispatchWorkItem?
+    private var editor: DraftPanel?
+    var editingDraft: Bool { editor?.isKeyWindow == true }
+
+    func edit(_ draft: DictationDraft?) {
+        editor?.orderOut(nil)
+        editor?.contentView = nil
+        editor = nil
+        guard #available(macOS 15, *), let draft else { return }
+        let view = NSHostingView(rootView: DraftEditor(draft: draft))
+        let size = view.fittingSize
+        let panel = DraftPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.nonactivatingPanel, .borderless],
+                               backing: .buffered, defer: true)
+        panel.level = .floating
+        panel.isRestorable = false
+        panel.isMovableByWindowBackground = true
+        panel.collectionBehavior = [.fullScreenAuxiliary]
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.contentView = view
+        if let screen = NSScreen.main?.visibleFrame {
+            panel.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2))
+        }
+        editor = panel
+        panel.orderFrontRegardless()
+    }
 
     func listening(_ level: Float) { show(.listening(level)) }
     func working() { show(.working) }

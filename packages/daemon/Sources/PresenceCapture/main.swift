@@ -5,6 +5,44 @@ import CaptureConnect
 import CaptureCore
 import CaptureStore
 
+enum SessionHold: String, CaseIterable {
+    case quitting = "Quitting"
+    case asleep = "Waiting (screens asleep)"
+    case away = "Waiting (another user)"
+    case locked = "Waiting (locked)"
+}
+
+/// Main thread only. A notification may precede the corresponding system state by a tick.
+/// An unlock cannot release sleep or a user switch, and a wake cannot release a lock.
+final class CaptureSession {
+    private var announced = Set<SessionHold>()
+    private enum Mode { case active, paused, interrupted }
+    private var mode: Mode = .active
+
+    func note(_ reason: SessionHold, going: Bool) {
+        if going { announced.insert(reason) } else { announced.remove(reason) }
+    }
+
+    func effective(_ observed: SessionHold?) -> SessionHold? {
+        SessionHold.allCases.first { $0 == observed || announced.contains($0) }
+    }
+
+    /// Polling and notifications use the same transitions, including loss of the session
+    /// while paused. Repeated lock ticks must not restart dictation or reset the lock marker.
+    func apply(_ reason: SessionHold?, paused: Bool, screen: HoldState, activity: ActivityCapturer?, dictation: Dictating?) {
+        let next: Mode = reason != nil ? .interrupted : paused ? .paused : .active
+        screen.set(next != .active, manualPause: next == .paused)
+        guard mode != next else { return }
+        mode = next
+        if next == .active {
+            dictation?.resume()
+        } else {
+            activity?.reset()
+            dictation?.cancel(next == .paused ? .paused : .locked)
+        }
+    }
+}
+
 /// Presence Capture: a menu-bar app that reads the screen, hears this Mac and notes what's in front,
 /// into a store whose content is sealed and whose revocation erases (packages/daemon/CONTRACT.md).
 /// It writes and never serves: an agent reads the store through pcap-mcp, a separate process.
@@ -70,27 +108,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// domain can't be written, so reading the default back would undo Pause or Resume.
     private lazy var paused: Bool = defaults.bool(forKey: "paused") {
         didSet {
-            defaults.set(paused, forKey: "paused")
+            if paused { screenHold.set(true, manualPause: true) }
             holdCapture()
+            defaults.set(paused, forKey: "paused")
         }
     }
 
     /// Why capture is held now, if it is, read afresh each time: paused, the screens asleep,
     /// another user's session in front, or locked.
     private var heldFor: String? {
-        // For good: nothing a notification says resumes capture once Quit is chosen.
-        if quitting { return "Quitting" }
-        if paused { return "Paused" }
-        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return "Waiting (screens asleep)" }
-        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-        if (session?[kCGSessionOnConsoleKey as String] as? Bool) == false { return "Waiting (another user)" }
-        if screenLocked() { return "Waiting (locked)" }
+        sessionHold?.rawValue ?? (paused ? "Paused" : nil)
+    }
+
+    private let session = CaptureSession()
+
+    /// Session loss must still be detected during a manual Pause.
+    private var sessionHold: SessionHold? { session.effective(observedSession) }
+
+    private var observedSession: SessionHold? {
+        if quitting { return .quitting }
+        if CGDisplayIsAsleep(CGMainDisplayID()) != 0 { return .asleep }
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              session[kCGSessionOnConsoleKey as String] as? Bool == true else { return .away }
+        if session["CGSSessionScreenIsLocked"] as? Bool == true { return .locked }
         return nil
     }
 
-    /// Tells a capture under way to stop at its next window, and the listener whether it may listen,
-    /// as soon as either changes. `going`: the system just said the screens are sleeping, another
-    /// user is taking the Mac or it's locking, which may not read so yet.
     /// The exclusion list, read now: nil when it exists but can't be read, and then nothing is
     /// captured, what's heard included, until it can be (R8). Every read is told to hearing.
     private func loadExclusions() -> [String]? {
@@ -99,16 +142,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return fragments
     }
 
-    private func holdCapture(going: Bool = false) {
-        let held = going || heldFor != nil
-        heldNow.value = held
-        screenHold.set(held)
-        audio?.tick(listening: !held && CGPreflightScreenCaptureAccess() && loadExclusions() != nil)
-        if held {
-            activity?.reset()
-            dictation?.cancel(paused ? .paused : .locked)
-        }
-        // Screen capture reads screenHold, set above, directly: nothing queued can set it back.
+    private func updateHold(_ reason: SessionHold?) {
+        heldNow.value = paused || reason != nil
+        session.apply(reason, paused: paused, screen: screenHold, activity: activity, dictation: dictation)
+    }
+
+    private func holdCapture() {
+        updateHold(sessionHold)
+        audio?.tick(listening: !heldNow.value && CGPreflightScreenCaptureAccess() && loadExclusions() != nil)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -127,7 +168,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let store = try CaptureStore(path: home + "/store.sqlite", masterKey: try Keychain.masterKey(storeExists: storeExists, log: log.write))
             let capturer = ScreenCapturer(store: store, holding: screenHold, log: log.write)
             (self.store, self.capturer) = (store, capturer)
-            activity = ActivityCapturer(store: store, log: log.write)
+            let exclusionPath = self.exclusionPath
+            activity = ActivityCapturer(store: store, holding: screenHold, stillPermitted: { original in
+                CGPreflightScreenCaptureAccess() && Exclusion.load(exclusionPath) == original
+            }, log: log.write)
             if #available(macOS 26, *) {
                 let defaults = self.defaults
                 let exclusionsReadable = self.exclusionsReadable
@@ -137,9 +181,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let exclusions = self.exclusionPath
                 dictation = Dictation(store: store, spans: dictationSpans, defaults: defaults,
                                       held: { [weak self] in self?.heldFor != nil }, paused: { [weak self] in self?.paused ?? true },
+                                      sessionAvailable: { [weak self] in self.map { $0.sessionHold == nil } ?? false },
                                       fragments: { Exclusion.load(exclusions) }, log: log.write)
             }
-            let exclusionPath = self.exclusionPath
             let heldNow = self.heldNow
             sensors = SensorPlugins(configPath: sensorsPath, store: store, fragments: { Exclusion.load(exclusionPath) },
                                     held: { heldNow.value }, log: log.write)
@@ -167,9 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func schedule(capturer: ScreenCapturer, store: CaptureStore) {
         timers.append(Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
-            let held = self.heldFor != nil
-            self.heldNow.value = held
-            self.screenHold.set(held)
+            let interruption = self.sessionHold
+            let held = self.paused || interruption != nil
+            self.updateHold(interruption)
             let seesScreen = CGPreflightScreenCaptureAccess()
             // A list that exists but can't be read: nothing is captured until it can be (R8), what's
             // heard included. Hearing stops, and what it was still transcribing isn't kept.
@@ -179,13 +223,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.admin.async { if store.isErasurePending { _ = try? store.finishErasure() } }
             // Activity is noted while capturing, and the lock itself is noted while locked (it
             // carries no app or window). Paused, asleep or another user's: nothing at all.
-            if let fragments, !held || (screenLocked() && !self.paused) {
-                self.activity?.tick(fragments: fragments, seesScreen: seesScreen)
+            if let fragments, !self.paused, interruption == nil || interruption == .locked {
+                self.activity?.tick(fragments: fragments, seesScreen: seesScreen, locked: interruption == .locked)
             }
             // A permission taken away stops dictation.
             self.dictation?.check()
-            // A tick that runs late, after a Pause, finds it held (screenHold, set at once) and does nothing.
-            if !held { Task { await capturer.tick(fragments: fragments) } }
+            // A delayed tick must not cross a Pause, even a quick Pause and Resume.
+            if !held {
+                let generation = self.screenHold.now.holds
+                Task { await capturer.tick(fragments: fragments, scheduledAt: generation) }
+            }
             self.refresh()
         })
         timers.append(Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
@@ -230,13 +277,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// back, or it locks or unlocks.
     private func watchSleep() {
         let center = NSWorkspace.shared.notificationCenter
-        for (name, going) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false),
-                              (NSWorkspace.sessionDidResignActiveNotification, true), (NSWorkspace.sessionDidBecomeActiveNotification, false)] {
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.holdCapture(going: going) }
+        for (name, reason, going) in [(NSWorkspace.screensDidSleepNotification, SessionHold.asleep, true),
+                                      (NSWorkspace.screensDidWakeNotification, .asleep, false),
+                                      (NSWorkspace.sessionDidResignActiveNotification, .away, true),
+                                      (NSWorkspace.sessionDidBecomeActiveNotification, .away, false)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.session.note(reason, going: going)
+                self?.holdCapture()
+            }
         }
         let system = DistributedNotificationCenter.default()
         for (name, going) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
-            system.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in self?.holdCapture(going: going) }
+            system.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                self?.session.note(.locked, going: going)
+                self?.holdCapture()
+            }
         }
     }
 
@@ -354,6 +409,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
+        dictation?.cancel(.turnedOff) // Discard any pending draft before Forget.
         let now = Date()
         admin.async {
             let outcome = Result {
@@ -699,7 +755,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         timers.forEach { $0.invalidate() }
         timers = []
-        holdCapture(going: true)
+        holdCapture()
         dictation?.stop()
         Self.finishWriting(activity: activity, audio: audio, dictation: dictation, admin: admin, connecting: ConnectAgent.underWay,
                            sensors: sensorsGone) {
