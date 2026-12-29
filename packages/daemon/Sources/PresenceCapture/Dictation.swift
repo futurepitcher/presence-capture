@@ -8,8 +8,10 @@ import CaptureStore
 protocol Dictating: AnyObject {
     /// The settings changed (on or off, the key): the key's listener started or stopped to match.
     func apply()
-    /// Capture is held (locked, asleep, another user, paused): any dictation stops, with nothing kept.
+    /// Stop dictation. Only manual Pause can leave a completed, unsent paste in the draft editor.
     func cancel(_ why: DictationCancel)
+    /// Allow an explicit paste from the editor. Never restart the cancelled paste.
+    func resume()
     /// Each tick: a permission taken away stops it.
     func check()
     /// Quitting: every dictation stops, nothing more is typed, and a clipboard a paste is holding is
@@ -39,11 +41,15 @@ protocol DictationShowing: AnyObject {
     func hold(_ text: String)
     func say(_ message: String)
     func hide()
+    /// Independent of the transient microphone indicator, so a new dictation cannot overwrite it.
+    func edit(_ draft: DictationDraft?)
+    var editingDraft: Bool { get }
 }
 
 /// What dictation works with, apart from the store: the real ones by default, fakes in tests.
 @available(macOS 26, *)
 struct DictationParts {
+    typealias Check = (@escaping (Bool) -> Void) -> Void
     var listener: DictationListening
     var panel: DictationShowing = DictationPanel()
     /// The app in front, on the main thread.
@@ -54,8 +60,11 @@ struct DictationParts {
     var tidy: (String) async -> String? = { await Tidier.propose($0) }
     /// Typing in: `check` is asked (and answers on the main thread) before anything is typed or
     /// pasted; `proceed` is asked off the main thread just before Accessibility changes the field;
-    /// `done` hears how it went in, or nil when it wasn't.
-    var type: (String, DictationFocus, @escaping (@escaping (Bool) -> Void) -> Void, @escaping () -> Bool, @escaping (String?) -> Void) -> Void
+    /// `enqueue` admits a paste and returns a callback to remove it before posting.
+    var type: (String, DictationFocus, @escaping Check, @escaping () -> Bool, @escaping Inserter.Enqueue, @escaping (String?) -> Void) -> Void
+    /// Explicitly pasting an edited draft uses the same clipboard owner as ordinary dictation.
+    var paste: (String, UUID?, @escaping Check, @escaping (Bool?) -> Void) -> Void
+    var cancelWaiting: (UUID?) -> Void
     var canType: () -> Bool = AXIsProcessTrusted
     /// The permissions dictation needs to go on: the microphone, and Input Monitoring for the key.
     var allowed: () -> Bool = { let a = Dictation.allowed; return a.microphone && a.inputMonitoring }
@@ -119,6 +128,7 @@ final class Dictation: Dictating, @unchecked Sendable {
     /// Whether capture is held now (paused, locked, asleep, another user): the key does nothing.
     private let held: () -> Bool
     private let paused: () -> Bool
+    private let sessionAvailable: () -> Bool
     /// The person's exclusion list, nil when it can't be read (then nothing is kept, R8).
     private let fragments: () -> [String]?
     /// Stores are written here, never on the main thread.
@@ -135,6 +145,7 @@ final class Dictation: Dictating, @unchecked Sendable {
     /// Dictations under way, by token: listening, being finished, or being typed in. One that's gone
     /// was cancelled or is done, and every later step asks.
     private var live: [Int: Live] = [:]
+    private var drafts: [DictationDraft] = []
     /// The one the microphone is on for, and the one the panel is showing.
     private var listening: Int?
     private var shown: Int?
@@ -153,6 +164,7 @@ final class Dictation: Dictating, @unchecked Sendable {
         let secureAtStart: Bool
         var secureAtRelease = false
         let session: DictationHearing
+        var queued: DictationDraft?
 
         init(began: Date, origin: Task<DictationSample, Never>, secureAtStart: Bool, session: DictationHearing) {
             (self.began, self.origin, self.secureAtStart, self.session) = (began, origin, secureAtStart, session)
@@ -160,9 +172,11 @@ final class Dictation: Dictating, @unchecked Sendable {
     }
 
     init(store: CaptureStore, spans: DictationSpans, defaults: UserDefaults = .standard, held: @escaping () -> Bool,
-         paused: @escaping () -> Bool, fragments: @escaping () -> [String]?, log: @escaping @Sendable (String) -> Void,
+         paused: @escaping () -> Bool, sessionAvailable: @escaping () -> Bool,
+         fragments: @escaping () -> [String]?, log: @escaping @Sendable (String) -> Void,
          parts: DictationParts? = nil) {
         (self.store, self.spans, self.defaults, self.held, self.paused, self.fragments, self.log) = (store, spans, defaults, held, paused, fragments, log)
+        self.sessionAvailable = sessionAvailable
         hold = DictationHold(key: DictationSettings.key(defaults))
         self.parts = parts ?? Self.realParts(log: log)
         // A paste saves the clipboard on this thread, which can wait on the app that copied: never
@@ -176,9 +190,11 @@ final class Dictation: Dictating, @unchecked Sendable {
             pasteboard: SystemClipboard(), paste: Inserter.postPaste,
             schedule: { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work) }))
         return DictationParts(listener: DictationListener(log: log),
-                              type: { text, focus, check, proceed, done in
-                                  inserter.type(text, into: focus.element as? AXElement, check: check, proceed: proceed) { done($0?.rawValue) }
+                              type: { text, focus, check, proceed, enqueue, done in
+                                  inserter.type(text, into: focus.element as? AXElement, check: check, proceed: proceed, enqueue: enqueue) { done($0?.rawValue) }
                               },
+                              paste: inserter.paster.paste,
+                              cancelWaiting: inserter.paster.cancelWaiting,
                               finishTyping: { inserter.paster.finishNow() },
                               pasteWaitWhile: { inserter.paster.waitWhile = $0 })
     }
@@ -215,7 +231,15 @@ final class Dictation: Dictating, @unchecked Sendable {
         cancelAll(why)
     }
 
+    func resume() {
+        refreshDrafts()
+        if !held() {
+            for draft in drafts where draft.state == .paused { draft.state = .ready }
+        }
+    }
+
     func check() {
+        refreshDrafts()
         guard DictationSettings.on(defaults) else { return }
         let allowed = Self.allowed
         if !allowed.microphone || !allowed.inputMonitoring {
@@ -292,12 +316,13 @@ final class Dictation: Dictating, @unchecked Sendable {
 
     private func begin(_ token: Int) {
         // Held (paused, locked): the key does nothing.
-        guard !held() else { return act(hold.cancel(.paused)) }
+        guard !held(), !panel.editingDraft else { return act(hold.cancel(.paused)) }
         let began = Date()
         // What's cheap to know at the key event itself, read before anything can hold it up: the app in
         // front and Secure Event Input. Its focused field is sampled off the main thread, timed from here
         // and begun now, alongside the microphone (which can take a moment to start).
         let (front, secureAtStart, sample) = (parts.front(), parts.secureInput(), parts.sample)
+        guard front?.pid != ProcessInfo.processInfo.processIdentifier else { return act(hold.cancel(.paused)) }
         let origin = Task.detached { sample(front, began) }
         spans.began(at: began)
         do {
@@ -351,6 +376,7 @@ final class Dictation: Dictating, @unchecked Sendable {
             listening = nil
         }
         guard let dictation = live.removeValue(forKey: token) else { return }
+        dictation.queued = nil
         stillLive.remove(token)
         refusedSecure.remove(token)
         dictation.session.cancel()
@@ -364,11 +390,108 @@ final class Dictation: Dictating, @unchecked Sendable {
     }
 
     private func cancelAll(_ why: DictationCancel) {
+        // Take only finished text that has reached the paste queue. A listener, a pending
+        // transcript and a paste already posted but awaiting clipboard restoration never qualify.
+        let waiting = why == .paused && paused() ? live.keys.sorted().compactMap { live[$0]?.queued } : []
         act(hold.cancel(why))
         for token in Array(live.keys) { drop(token, why) }
-        // Words a finished dictation left in the panel to copy go too: a Pause or the lock shows
-        // nothing of what was said.
         if shown == nil { panel.hide() }
+        for draft in drafts { draft.state = .paused }
+        parts.cancelWaiting(nil)
+        refreshDrafts(adding: waiting, clear: why != .paused)
+    }
+
+    // MARK: Completed text interrupted by a manual Pause
+
+    /// Keep only eligible drafts. Never ask Accessibility for another sample while paused.
+    private func refreshDrafts(adding: [DictationDraft] = [], removing: DictationDraft? = nil, clear: Bool = false) {
+        guard !drafts.isEmpty || !adding.isEmpty else { return }
+        let previous = drafts.first
+        drafts.append(contentsOf: adding)
+        let available = !clear && sessionAvailable() && DictationSettings.on(defaults) &&
+            parts.allowed() && parts.canType() && !parts.secureInput()
+        let exclusions = available ? fragments() : nil
+        var cancelled: UUID?
+        drafts.removeAll { draft in
+            if draft === removing || [draft.origin, draft.released, draft.target].contains(where: { excluded($0, by: exclusions) }) {
+                if case .checking(let id) = draft.state { cancelled = id }
+                draft.clear()
+                return true
+            }
+            return false
+        }
+        if let cancelled { parts.cancelWaiting(cancelled) }
+        guard previous !== drafts.first else { return }
+        if let draft = drafts.first {
+            draft.delete = { [weak self, weak draft] in
+                guard let self, let draft, self.drafts.first === draft else { return }
+                self.refreshDrafts(removing: draft)
+            }
+            draft.paste = { [weak self, weak draft] in
+                if let draft { self?.pasteDraft(draft) }
+            }
+        }
+        panel.edit(drafts.first)
+    }
+
+    /// A separate, explicit action. No path from this editor back to dictation history or the mic.
+    /// Each attempt has its own identity: Delete, another Pause or a session change invalidates it.
+    private func pasteDraft(_ draft: DictationDraft) {
+        refreshDrafts()
+        guard drafts.first === draft, draft.canPaste, !held() else { return }
+        guard !panel.editingDraft, parts.front() == draft.target.app else {
+            draft.state = .retry
+            return
+        }
+        let id = UUID()
+        let attempt = DictationDraft.State.checking(id)
+        draft.state = attempt
+        let current = { [weak self, weak draft] in
+            guard let self, let draft, self.drafts.first === draft, draft.state == attempt else { return false }
+            self.refreshDrafts()
+            return self.drafts.first === draft && !self.held() && !self.panel.editingDraft
+        }
+        parts.paste(draft.text, id, { [weak self, weak draft] answer in
+            guard let self, let draft else { return answer(false) }
+            let deadline = self.parts.uptime() + Focus.consistentWithin
+            guard current(), let front = self.parts.front(), front == draft.target.app else {
+                return answer(false)
+            }
+            let (sample, focused, open) = (self.parts.sample, self.parts.stillFocused, self.parts.stillOpen)
+            let target = draft.target
+            Task { @MainActor [weak self, weak draft] in
+                guard let self, let draft, self.drafts.first === draft, draft.state == attempt,
+                      self.parts.uptime() <= deadline else { return answer(false) }
+                let (now, safe) = await Task.detached {
+                    let now = sample(front, Date())
+                    return (now, now == target && open(now.focus))
+                }.value
+                guard current(), self.parts.front() == front else { return answer(false) }
+                guard !now.focus.secure, now.focus.element != nil, !self.excluded(now, by: self.fragments()),
+                      now != target || safe else {
+                    self.refreshDrafts(removing: draft)
+                    return answer(false)
+                }
+                guard now == target, self.parts.uptime() <= deadline else { return answer(false) }
+                // Security and exclusion reads can wait. Ask for system-wide focus last, then
+                // check cancellation, permissions and the entire validation's age before posting.
+                let confirmed = await Task.detached { focused(target.focus, front) }.value
+                guard self.drafts.first === draft, draft.state == attempt else { return answer(false) }
+                guard confirmed, self.sessionAvailable(), DictationSettings.on(self.defaults),
+                      self.parts.allowed(), self.parts.canType(), !self.parts.secureInput() else {
+                    self.refreshDrafts(removing: draft)
+                    return answer(false)
+                }
+                guard !self.held(), !self.panel.editingDraft, self.parts.front() == front,
+                      self.parts.uptime() <= deadline else { return answer(false) }
+                answer(true)
+                // Write and event construction failures are reported synchronously. Otherwise
+                // the paste was posted and must never be offered again, even during restoration.
+                if draft.state == attempt { self.refreshDrafts(removing: draft) }
+            }
+        }, { [weak draft] _ in
+            if let draft, draft.state == attempt { draft.state = .retry }
+        })
     }
 
     private func startPolling() {
@@ -392,8 +515,8 @@ final class Dictation: Dictating, @unchecked Sendable {
     /// Whether a sample's front window is excluded, or might be. The built-in exclusions (system UI,
     /// this app) always apply; an exclusion list that can't be read, an app that isn't known, or a
     /// window title that can't be read when there's a list to match it against, keeps nothing.
-    private func excluded(_ sample: DictationSample) -> Bool {
-        guard let fragments = fragments(), let app = sample.app else { return true }
+    private func excluded(_ sample: DictationSample, by fragments: [String]?) -> Bool {
+        guard let fragments, let app = sample.app else { return true }
         if Exclusion.isExcluded(app: app.name, window: sample.window ?? "", fragments: fragments) { return true }
         return sample.window == nil && !fragments.isEmpty
     }
@@ -439,7 +562,8 @@ final class Dictation: Dictating, @unchecked Sendable {
         guard going(token) else { return }
         // Kept by where it was said: excluded there, or where it was released, it's not kept; nor
         // when a field was, or might have been, a password field.
-        let excluded = self.excluded(origin) || self.excluded(released)
+        let exclusions = fragments()
+        let excluded = self.excluded(origin, by: exclusions) || self.excluded(released, by: exclusions)
         let secure = origin.focus.secure || released.focus.secure || dictation.secureAtStart || dictation.secureAtRelease
         let keep = { [weak self] in
             guard let self, self.parts.allowed() else { return }
@@ -461,14 +585,16 @@ final class Dictation: Dictating, @unchecked Sendable {
                 // in front, and still this field, read off the main thread; then all of it asked again
                 // as the answer is given on the main thread, since any of it may have changed while the
                 // field was read. A field that is, or might be, a password field is remembered as that.
-                guard let self, self.going(token), !self.held(), self.parts.canType(), self.parts.front()?.pid == app?.pid else {
+                guard let self, self.going(token), !self.held(), !self.panel.editingDraft,
+                      self.parts.canType(), self.parts.front()?.pid == app?.pid else {
                     return answer(false)
                 }
                 let (front, sample) = (self.parts.front(), self.parts.sample)
                 Task.detached {
                     let now = sample(front, Date())
                     await MainActor.run { [weak self] in
-                        guard let self, self.going(token), !self.held(), self.parts.canType(), self.parts.front()?.pid == app?.pid else {
+                        guard let self, self.going(token), !self.held(), !self.panel.editingDraft,
+                              self.parts.canType(), self.parts.front()?.pid == app?.pid else {
                             return answer(false)
                         }
                         if self.parts.secureInput() {
@@ -495,6 +621,13 @@ final class Dictation: Dictating, @unchecked Sendable {
                 // be, a password field: nothing typed, shown or kept.
                 if !open { refusedSecure.insert(token) }
                 return open
+            }, { [weak self] in
+                // AX can refuse asynchronously, even after cancellation. Never enqueue the
+                // fallback or read the clipboard for a dictation that has already stopped.
+                guard let self, self.going(token), let live = self.live[token], !self.held(),
+                      !self.panel.editingDraft, self.parts.canType() else { return nil }
+                if !excluded { live.queued = DictationDraft(text: text, origin: origin, released: released, target: now) }
+                return { [weak live] in live?.queued = nil }
             }, { [weak self] way in
                 guard let self, self.going(token) else { return }
                 if let way {

@@ -178,7 +178,7 @@ not at once.
 
 | Item | What it does |
 |------|--------------|
-| Pause / Resume | Nothing is captured, heard or noted while paused |
+| Pause / Resume | Stop new observations and discard pending screen work. Permitted activity already observed can finish saving with its original time. |
 | Forget the Last 15 Minutes… / Forget the Last Hour… | A revocation of that stretch, erased from disk with a receipt ([ADR 0002](../../docs/adr/0002-erasable-revocation.md)). Asked first, because it can't be undone |
 | Connect an Agent → Claude Code… / Claude Desktop… / Cursor… | What `pcap connect` does: a grant of its own for 30 days, and `pcap-mcp` in the agent's MCP config. The change is shown, with its diff, and asked about; the config is copied aside first |
 | Agents Read… | Every agent's grant, with Withdraw…, and what each was given, day by day, by tool and kind: counts from the egress log, never content |
@@ -194,6 +194,20 @@ Microphone.
 
 Retention erases what's older than 14 days unless Keep Captures For says
 otherwise, hourly. The log, in `logs/`, holds counts only.
+
+### What happens to a window when you pause or lock
+
+An activity change records the foreground app and its redacted front window
+title while you are active or idle, if Screen Recording and your exclusions
+allow it. Pause stops new observations. A pending activity write must still
+pass permission, exclusion and Forget checks. A lock, sleep or user switch
+cancels pending activity even during Pause.
+
+A lock marker records the time and locked state only. The last permitted
+foreground record stays separate. Other open windows may belong to unrelated
+documents or conversations, and macOS can still expose windows behind the
+lock screen. Capture does not collect a window list for the marker. No lock
+marker is requested during manual Pause.
 
 ## Dictation (experimental)
 
@@ -212,7 +226,13 @@ for the key, and Accessibility to type.
 - **It always ends.** Released, or cancelled: held past 120 s, the screen
   locking, sleep, another user, Pause, turning it off, or a permission taken
   away. A release macOS never delivers is caught by reading the key while it's
-  held. A cancelled dictation types and keeps nothing.
+  held. Cancellation stops listening and automatic insertion.
+- **Interrupted paste.** If you pause when a completed phrase is waiting to
+  paste, you can edit it in Capture or choose **Delete** immediately. Resume
+  does not paste. Select the original field and choose **Paste** to retry.
+  Only eligible, unsent words appear here. The editor never writes them to
+  dictation history. Lock, sleep, user switch, turning dictation off, loss
+  of required permissions, Forget from the menu and Quit clear the editor.
 - **What's typed.** "New line", "new paragraph", "period", "comma" and
   "question mark" become what they name. With Tidy What I Say (and Apple
   Intelligence), the on-device model may remove fillers and false starts and

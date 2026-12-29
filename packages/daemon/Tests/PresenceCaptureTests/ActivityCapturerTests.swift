@@ -24,7 +24,7 @@ final class ActivityCapturerTests: XCTestCase {
         let forgetter = try CaptureStore(path: path, masterKey: key)
         let log = Lines()
         var forgetWhileReading = true
-        let capturer = ActivityCapturer(store: store, log: log.write) {
+        let capturer = ActivityCapturer(store: store, log: { log.write($0) }) {
             if forgetWhileReading {
                 let now = Date()
                 do { try forgetter.revoke(scopeKind: "time_range", scopeValue: "\(CaptureStore.iso(now.addingTimeInterval(-60)))/\(CaptureStore.iso(now))") } catch { XCTFail("forget failed: \(error)") }
@@ -46,21 +46,87 @@ final class ActivityCapturerTests: XCTestCase {
         XCTAssertEqual(try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0), 1)
     }
 
-    func testHoldingAndResumingWhileTheStoreIsBusyDiscardsTheOldActivity() throws {
+    func testManualPauseDrainsOnlyAlreadyObservedActivity() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try CaptureStore(path: dir.appendingPathComponent("store.sqlite").path, masterKey: SymmetricKey(size: .bits256))
+        let holding = HoldState()
+        var reads = 0
+        let capturer = ActivityCapturer(store: store, holding: holding, log: { XCTFail($0) }) {
+            reads += 1
+            return .init(locked: false, idle: 0, app: ("Notes", "com.apple.Notes"), window: "Plans for test@example.org")
+        }
+        func count() throws -> Int? { try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0) }
+
+        for resumeEarly in [false, true] {
+            let before = holding.now.holds
+            XCTAssertTrue(holding.admitsScreen(since: before))
+            store.lock.withLock {
+                capturer.tick(fragments: [], seesScreen: true)
+                holding.set(true, manualPause: true)
+                capturer.reset()
+                capturer.tick(fragments: [], seesScreen: true)
+                if resumeEarly { holding.set(false) }
+            }
+            capturer.flush()
+            XCTAssertFalse(holding.admitsScreen(since: before), "pending screen work was not invalidated")
+            XCTAssertEqual(reads, before + 1, "sampled a window while paused")
+            XCTAssertEqual(try count(), before + 1)
+            holding.set(false)
+        }
+    }
+
+    func testPauseDuringAnObservationDiscardsItEvenAfterResume() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try CaptureStore(path: dir.appendingPathComponent("store.sqlite").path, masterKey: SymmetricKey(size: .bits256))
+        let holding = HoldState()
+        let capturer = ActivityCapturer(store: store, holding: holding, log: { XCTFail($0) }) {
+            holding.set(true, manualPause: true)
+            holding.set(false)
+            return .init(locked: false, idle: 0, app: ("Notes", "com.apple.Notes"), window: "Incomplete")
+        }
+        capturer.tick(fragments: [], seesScreen: true)
+        capturer.flush()
+        XCTAssertEqual(try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0), 0)
+    }
+
+    func testManualPauseCannotDrainAnObservationAfterPermissionLoss() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try CaptureStore(path: dir.appendingPathComponent("store.sqlite").path, masterKey: SymmetricKey(size: .bits256))
+        let holding = HoldState(), permitted = Flag()
+        permitted.value = true
+        let capturer = ActivityCapturer(store: store, holding: holding, stillPermitted: { _ in permitted.value },
+                                        log: { XCTFail($0) }) {
+            .init(locked: false, idle: 0, app: ("Notes", "com.apple.Notes"), window: "Plans")
+        }
+        store.lock.withLock {
+            capturer.tick(fragments: [], seesScreen: true)
+            holding.set(true, manualPause: true)
+            permitted.value = false
+        }
+        capturer.flush()
+        XCTAssertEqual(try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0), 0)
+    }
+
+    func testSessionHoldAndResumeWhileTheStoreIsBusyDiscardTheOldActivity() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try CaptureStore(path: dir.appendingPathComponent("store.sqlite").path, masterKey: SymmetricKey(size: .bits256))
         let holding = HoldState()
         let log = Lines()
-        var locked = false
+        var reads = 0
         let capturer = ActivityCapturer(store: store, holding: holding, log: { log.write($0) }) {
-            .init(locked: locked, idle: 0, app: ("Notes", "com.apple.Notes"), window: "Plans")
+            reads += 1
+            return .init(locked: false, idle: 0, app: ("Notes", "com.apple.Notes"), window: "Plans for test@example.org")
         }
         func count() throws -> Int? { try store.rows("SELECT COUNT(*) FROM capture_event").first?.int(0) }
 
         store.lock.withLock {
             capturer.tick(fragments: [], seesScreen: true)
-            holding.set(true)
+            holding.set(true, manualPause: true)
+            holding.set(true) // session interruption during Pause
             capturer.reset()
             holding.set(false)
         }
@@ -79,11 +145,17 @@ final class ActivityCapturerTests: XCTestCase {
         XCTAssertEqual(try count(), 1)
 
         // A lock marker never includes the app or its window.
-        locked = true
-        capturer.tick(fragments: [], seesScreen: false)
+        capturer.tick(fragments: [], seesScreen: false, locked: true)
+        XCTAssertEqual(reads, 2, "read foreground details while held")
         capturer.flush()
         XCTAssertEqual(try count(), 2)
-        XCTAssertNil(try store.rows("SELECT source_app FROM capture_event ORDER BY sequence DESC LIMIT 1").first?.optionalText(0))
+        let records = try store.rows("SELECT capture_id, source_app FROM capture_event ORDER BY sequence")
+        XCTAssertEqual(records.first?.optionalText(1), "com.apple.Notes")
+        XCTAssertNil(records.last?.optionalText(1))
+        let before = try store.contentText(XCTUnwrap(records.first?.optionalText(0)))
+        XCTAssertTrue(before?.contains("Plans for [EMAIL]") == true)
+        let marker = try store.contentText(XCTUnwrap(records.last?.optionalText(0)))
+        XCTAssertEqual(marker, #"{"excluded":true,"state":"locked"}"#)
     }
 
     /// Quitting with a write waiting on a busy store: the main thread isn't held; the app goes once

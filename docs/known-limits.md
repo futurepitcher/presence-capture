@@ -40,6 +40,15 @@ or because it can't be fixed from inside the app.
 
 Dictation is experimental in 0.1.
 
+- **The Pause draft is temporary.** Only a completed phrase waiting to
+  paste can be recovered in this editor. Unfinished speech, a paste already
+  sent and text already typed through Accessibility cannot be recovered
+  here. A session interruption or Quit clears drafts. Menu Forget also
+  clears them. An erasure from a separate command-line process does not
+  notify the running editor. Use Delete to discard a draft directly.
+  After you choose Paste, the destination app and clipboard handle the text
+  as they do for an ordinary paste.
+
 - **Where the cursor was is read a moment after the key.** At key-down and at
   release, the app in front is read at the key event itself, but its focused
   field is read through Accessibility just after, off the main thread, and
