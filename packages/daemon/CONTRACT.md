@@ -62,6 +62,14 @@ Per captured artifact, in this order:
    `derived_from` pointing at its audio segment, and an alignment points at the
    transcript (R10). Never inline a transcript into the audio row — that breaks
    revocation propagation.
+8. **Window descriptions (experimental, off by default).** Where the text kept
+   for a window says little about it, and the user has turned descriptions
+   on, the on-device model may describe the frame while it's still in memory
+   ([RFC 0035](../../rfcs/0035-screen-vision.md)). The frame is never written.
+   The description is redacted, then kept as the `screen-vision` projection's
+   output for that window's capture, sealed under the capture's data key, so
+   revoking the capture erases it (R3, R11). It isn't kept if capture was held
+   or the window changed while the model looked.
 
 ## Transcription
 
