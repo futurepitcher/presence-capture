@@ -163,9 +163,11 @@ struct AgentsReadView: View {
     /// A connected client by its name; any other agent by the name its grant was given.
     static func name(_ clientId: String) -> String { Client(rawValue: clientId)?.name ?? clientId }
 
-    static func scope(_ grant: GrantInfo) -> String {
+    static func scope(_ grant: GrantInfo, appName: (String) -> String = ConnectAgent.appName) -> String {
         let types = grant.captureTypes == ["*"] ? "every kind" : grant.captureTypes.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
-        return "\(grant.privacyLevels.joined(separator: ", ")) · \(types) · up to \(grant.maxRowsPerQuery) a read"
+        let apps = (grant.apps.contains("*") ? "" : " · only \(grant.apps.map(appName).joined(separator: ", "))")
+            + (grant.hiddenApps.isEmpty ? "" : " · hidden from it: \(grant.hiddenApps.map(appName).joined(separator: ", "))")
+        return "\(grant.privacyLevels.joined(separator: ", ")) · \(types)\(apps) · up to \(grant.maxRowsPerQuery) a read"
     }
 
     static func state(_ grant: GrantInfo, now: Date = Date()) -> String {

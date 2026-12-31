@@ -622,8 +622,8 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     db.prepare(`
       INSERT INTO grant_record (
         grant_id, client_id, issued_at, expires_at, domains, time_from, time_to,
-        privacy_levels, capture_types, sources, max_rows_per_query, revoked_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+        privacy_levels, capture_types, sources, max_rows_per_query, apps, hidden_apps, revoked_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
     `).run(
       grantId,
       grant.clientId,
@@ -636,6 +636,8 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       JSON.stringify(grant.captureTypes ?? ['*']),
       JSON.stringify(grant.sources ?? ['*']),
       grant.maxRowsPerQuery ?? 100,
+      JSON.stringify(grant.apps ?? ['*']),
+      JSON.stringify(grant.hiddenApps ?? []),
     );
     return grantId;
   }
@@ -690,6 +692,7 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       read: (request) => read(grantId, request),
       readCaptures: (request) => readCaptures(grantId, request),
       readOutputs: (request) => readOutputs(grantId, request),
+      newest: (request) => newest(grantId, request),
     };
   }
 
@@ -746,27 +749,46 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     });
   }
 
-  /** What the grant admits, in sequence order, with its text, up to its cap. */
-  function read(grantId, { tool, query = '', contains = null, limit = null, afterSequence = null }) {
+  /**
+   * What the grant admits, in sequence order, with its text, up to its cap: all of it, or what was
+   * captured at or after `capturedFrom` and before `capturedBefore` (times as the store writes them).
+   */
+  function read(grantId, { tool, query = '', contains = null, limit = null, afterSequence = null, capturedFrom = null, capturedBefore = null }) {
     checkLimit(limit);
     return twoPhase(grantId, (grant) => {
-      const { clauses, params } = admits(grant);
+      const { clauses, params, visible } = admits(grant, { withhold: true });
       if (afterSequence != null) { clauses.push('e.sequence > ?'); params.push(afterSequence); }
+      if (capturedFrom != null) { clauses.push('+e.captured_at >= ?'); params.push(capturedFrom); }
+      if (capturedBefore != null) { clauses.push('+e.captured_at < ?'); params.push(capturedBefore); }
       // Content is sealed, so `contains` is matched after unsealing, and only
       // rows the grant already admits are ever unsealed. Case-insensitive, as
       // the LIKE it replaces was for ASCII.
       const cap = Math.min(limit ?? grant.max_rows_per_query, grant.max_rows_per_query);
       const needle = contains?.toLowerCase();
       const rows = [];
-      const candidates = db.prepare(`SELECT e.* FROM capture_event e WHERE ${clauses.join(' AND ')} ORDER BY e.sequence`).iterate(...params);
+      const candidates = db.prepare(`SELECT e.*, ${visible.sql} AS visible FROM capture_event e WHERE ${clauses.join(' AND ')} ORDER BY e.sequence`).iterate(...visible.params, ...params);
       for (const row of candidates) {
         if (rows.length >= cap) break;
-        const text = contentText(row.capture_id);
+        const text = textFor(row);
         if (needle && !text?.toLowerCase().includes(needle)) continue;
         rows.push({ envelope: envelopeOf(row, text) });
       }
       return rows;
     }, { tool, query, contains });
+  }
+
+  /**
+   * When the newest capture the grant admits was made (of one type, or before a time, if given), one
+   * dated in the future aside; null when there's none. A time and nothing served, for a reader to work
+   * out how far back to look: nothing is recorded.
+   */
+  function newest(grantId, { captureType = null, capturedBefore = null } = {}) {
+    const { clauses, params } = admits(authorizedGrant(grantId), { withhold: true });
+    if (captureType != null) { clauses.push('e.capture_type = ?'); params.push(captureType); }
+    if (capturedBefore != null) { clauses.push('e.captured_at < ?'); params.push(capturedBefore); }
+    return db.prepare(`
+      SELECT e.captured_at FROM capture_event e WHERE ${clauses.join(' AND ')} AND e.captured_at <= ? ORDER BY e.captured_at DESC LIMIT 1
+    `).get(...params, now())?.captured_at ?? null;
   }
 
   /**
@@ -780,13 +802,13 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       throw new RangeError('captureIds must be a list of capture ids');
     }
     return twoPhase(grantId, (grant) => {
-      const { clauses, params } = admits(grant);
-      const one = db.prepare(`SELECT e.* FROM capture_event e WHERE ${[...clauses, 'e.capture_id = ?'].join(' AND ')}`);
+      const { clauses, params, visible } = admits(grant, { withhold: true });
+      const one = db.prepare(`SELECT e.*, ${visible.sql} AS visible FROM capture_event e WHERE ${[...clauses, 'e.capture_id = ?'].join(' AND ')}`);
       const rows = [];
       for (const id of new Set(captureIds)) {
         if (rows.length >= grant.max_rows_per_query) break;
-        const row = one.get(...params, id);
-        if (row) rows.push({ envelope: envelopeOf(row, contentText(id)) });
+        const row = one.get(...visible.params, ...params, id);
+        if (row) rows.push({ envelope: envelopeOf(row, textFor(row)) });
       }
       return rows;
     }, { tool, query, contains: null });
@@ -831,8 +853,13 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     }, { tool, query: kind ?? '', contains: null });
   }
 
-  /** The SQL a grant admits captures by: privacy levels, types, domains, sources and time. */
-  function admits(grant) {
+  /**
+   * The SQL a grant admits captures by: privacy levels, types, domains, sources,
+   * time and apps. With `withhold`, activity in an app the grant doesn't show is
+   * admitted too, marked not `visible`, for textFor and envelopeOf to serve as
+   * the time and nothing else: without it, that time would read as the app before.
+   */
+  function admits(grant, { withhold = false } = {}) {
     const levels = JSON.parse(grant.privacy_levels);
     const types = JSON.parse(grant.capture_types);
     const domains = JSON.parse(grant.domains);
@@ -843,7 +870,9 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
     const clauses = ['e.capture_id NOT IN (SELECT capture_id FROM revoked_capture)'];
     const params = [];
 
-    clauses.push(`e.privacy_level IN (${levels.map(() => '?').join(',')})`);
+    // The + (here and in read) keeps SQLite off the index on this column: a long read comes a page
+    // at a time in sequence order, and finding the rows another way would sort them all for each page.
+    clauses.push(`+e.privacy_level IN (${levels.map(() => '?').join(',')})`);
     params.push(...levels);
 
     if (!types.includes('*')) {
@@ -858,9 +887,37 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
       clauses.push(`e.source IN (${sources.map(() => '?').join(',')})`);
       params.push(...sources);
     }
-    if (grant.time_from) { clauses.push('e.captured_at >= ?'); params.push(grant.time_from); }
-    if (grant.time_to)   { clauses.push('e.captured_at <= ?'); params.push(grant.time_to); }
-    return { clauses, params };
+    if (grant.time_from) { clauses.push('+e.captured_at >= ?'); params.push(grant.time_from); }
+    if (grant.time_to)   { clauses.push('+e.captured_at <= ?'); params.push(grant.time_to); }
+
+    const apps = JSON.parse(grant.apps);
+    const hidden = JSON.parse(grant.hidden_apps);
+    const shown = [];
+    const visible = { sql: '1', params: [] };
+    if (!apps.includes('*')) {
+      shown.push(`COALESCE(e.source_app COLLATE NOCASE IN (${apps.map(() => '?').join(',')}), 0)`);
+      visible.params.push(...apps);
+    }
+    if (hidden.length > 0) {
+      // Nothing says which app a capture with none came from, so hiding one doesn't hide it.
+      shown.push(`COALESCE(e.source_app COLLATE NOCASE NOT IN (${hidden.map(() => '?').join(',')}), 1)`);
+      visible.params.push(...hidden);
+    }
+    if (shown.length > 0) {
+      visible.sql = `(${shown.join(' AND ')})`;
+      clauses.push(withhold ? `(${visible.sql} OR e.capture_type = 'activity')` : visible.sql);
+      params.push(...visible.params);
+    }
+    return { clauses, params, visible };
+  }
+
+  /** A row's text as its grant sees it: for activity in an app it doesn't, the state alone. */
+  function textFor(row) {
+    const text = contentText(row.capture_id);
+    if (row.visible) return text;
+    let state;
+    try { state = JSON.parse(text)?.state; } catch { /* not activity as the app writes it */ }
+    return JSON.stringify({ excluded: true, state: ['active', 'idle', 'locked'].includes(state) ? state : 'active' });
   }
 
   /**
@@ -876,8 +933,8 @@ export function openStore(path = ':memory:', { masterKey, onTruncated } = {}) {
           capture_id: row.capture_id,
           sequence: row.sequence,
           captured_at: row.captured_at,
-          source_app: row.source_app,
-          source_url: row.source_url,
+          source_app: row.visible === 0 ? null : row.source_app,
+          source_url: row.visible === 0 ? null : row.source_url,
           capture_type: row.capture_type,
           privacy_level: row.privacy_level,
           extraction: row.extraction,

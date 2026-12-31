@@ -26,6 +26,17 @@ quantized vector format and fusion are kept on the branch
 `wip/embeddings-0.2`, for a stronger open on-device model (Core ML), shipped
 only if it beats keyword search on this eval.
 
+**Amended** (2026-12-23): it now has more to beat. The caller is a language model,
+and with `search`'s description asking for related words, the queries one wrote
+found all 25 paraphrased questions, where the questions word for word found 15
+([benchmarks.md](../benchmarks.md#search-by-meaning)). Meaning is supplied by the
+caller, and the reader still keeps no vectors.
+
+**Amended** (2026-12-23): a reader indexes only as far back as it's asked about,
+the "smaller window" of the consequences below
+([RFC 0039](../../rfcs/0039-how-far-back.md)). With a year of history the first
+answer took minutes. Nothing is saved to disk.
+
 ## Context
 
 M3 adds recall: keyword and semantic search, a timeline, "what am I doing

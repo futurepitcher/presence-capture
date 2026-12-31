@@ -88,15 +88,24 @@ Dictation is experimental in 0.1.
 
 ## Agents and the log
 
+- **Hiding an app hides what was captured in it, not every trace of it.** An
+  agent kept from Messages can still read a message quoted in an email, or read
+  aloud while the Mac was heard: speech isn't tied to an app. Limit
+  `--types` as well to keep speech from it. The agent also sees that you were in
+  some app it isn't shown, and for how long, and gaps in `sequence` say how many
+  captures it wasn't given.
 - **A denied read isn't logged.** A call with no grant, or an expired or
   revoked one, gets an explicit denial, never an empty answer, but 0.1 doesn't
   write the denial to the egress log, as ADR 0001 says it should: each record
   in the log names a grant, and a denial has none to name. Agents Read… and
   `pcap egress` show what was served, not what was refused.
 - **The log counts what `pcap-mcp` loaded, too.** Its search index is built in
-  memory from the rows its grant admits, recorded as tool `index`, so the log
-  lists more rows than an agent was shown. What it was shown is in the records
+  memory from the rows its grant admits, as far back as it's asked about,
+  recorded as tool `index`, so the log lists more rows than an agent was shown. What it was shown is in the records
   for the tools it called.
+- **A search with no start looks back 30 days.** It says so when it finds little,
+  and the agent can ask for longer with `from`. Going back a year reads the year,
+  which takes seconds, and memory for as long as that agent runs.
 - **An agent that can run commands can run `pcap`.** `pcap` trusts whoever
   runs it as you, and an agent with a shell tool runs as you: it could issue
   itself a wider grant, or Forget (ADR 0001 §6.1, the threat model's "another

@@ -32,23 +32,90 @@ seconds.) The gate is on the second.
 | `now` | 12 ms | 13 ms | 30 ms | 33 ms |
 
 - **The store:** 18,036 captures over 30 days.
-- **Cold start:** 1.3 s for the first call, which reads everything the grant admits into memory.
+- **Cold start:** 1.3 s for the first call, which reads the last 30 days into memory.
 - **While writing:** 354 captures appended during the timed calls.
 - **Targets:** recall@5 at least 0.80 and search p95 under 300 ms while writing, both met. Recall is at the target exactly, with no room to spare.
 - **Answers:** a question counts as answered only by a capture that answers it on its own; one that only mentions the subject doesn't count.
 
-Search by meaning was measured the same way, with Apple's on-device sentence
-embedding and the same 30 days:
+A real store holds one screen many times, because a window is captured again
+whenever its image changes. With every screen captured six times over, a clock
+ticking on it, `search` used to answer ten times with two or three screens. It
+now answers with one capture of each. Measured on the reference server on
+2026-12-23, over three days:
 
-| Ranking | Recall@5 |
-|---|---|
-| Keyword (BM25) alone | 40/50 |
-| Embeddings alone | 15/50, and 1 of the 25 paraphrased questions |
-| The two fused (reciprocal rank) | 37/50 |
+| Each screen captured | Recall@5 before | Recall@5 now | Different screens in ten results, before | Now |
+|---|---|---|---|---|
+| once | 80% | 80% | 6.5 | 6.5 |
+| 6 times | 72% | **80%** | 2.5 | **6.5** |
+| 24 times | 72% | **80%** | 1.4 | **6.5** |
 
-So 0.1 searches by keyword
-([ADR 0008, amended](adr/0008-recall-indexes-in-memory.md)). A stronger model
-has to beat 40/50 on this eval before it ships.
+(It's an average: a question with fewer than ten matches gets fewer than ten.)
+
+```sh
+npm run eval -- --days 3 --repeats 6
+```
+
+## The first answer, with a long history
+
+An agent's first question waits while `pcap-mcp` reads what it needs into memory.
+It used to read everything. It now reads as far back as the question goes, and a
+day more ([RFC 0039](https://github.com/futurepitcher/presence-capture/blob/main/rfcs/0039-how-far-back.md)).
+Measured on 2026-12-23 over a synthetic year of 219,036 captures:
+
+| First question to a server just started | Reference, before | Reference, now |
+|---|---|---|
+| A question about today | 218 s | 0.4 s |
+| `search` or `recent`, no time given (30 days) | 218 s | 1.7 s |
+| `search` over the whole year | 218 s | about 20 s |
+| `recent`, once retention has expired 177,600 of them | none in 5 minutes | 2.2 s |
+
+`pcap-mcp` itself, on GitHub's macOS runner, gave its first answer in 2.6 s with a
+year of history, half of it expired, and in 2.5 s with a month. CI fails if the
+first takes over 5 s.
+
+The synthetic captures are short: 126 characters on average. A real screen holds
+more, and takes longer. With 2,000 characters on every screen, the reference took
+0.3 s for a question about today and 4 s for 30 days, and used about 340 MB.
+
+```sh
+npm run eval -- --days 365 --expired 185 --cold-start-ms 5000
+```
+
+## Search by meaning
+
+Two ways to find what a question means, not only what it says, measured on the
+same 30 days. Recall@5:
+
+| | All 50 | 25 paraphrased |
+|---|---|---|
+| Keyword search, the question word for word | 40 | 15 |
+| Apple's on-device sentence embedding (2026-10-10) | 15 | 1 |
+| The two fused (reciprocal rank) | 37 | |
+| Keyword search, as an agent asks, with `search`'s old description | 49 | 24 |
+| Keyword search, as an agent asks, with the one it has now | **50** | **25** |
+
+The caller is a language model already. Told that `search` matches words, and
+asked for related ones, it turns "how do you combine several ranked lists" into
+`reciprocal rank fusion RRF merge combine ranked lists ranking scores hybrid search`. So the app
+runs no model of its own, which would cost storage and battery, and keep one more
+thing made from your screen
+([ADR 0008](adr/0008-recall-indexes-in-memory.md)).
+
+```sh
+npm run eval -- --days 30 --asked-by related
+```
+
+- **How the queries were made:** Claude was given the 25 questions and the tool's
+  description, and nothing else: no capture, no answer, no keyword question. It
+  wrote each set in one pass on 2026-12-23, and they're kept as written in
+  [`agent-queries.json`](https://github.com/futurepitcher/presence-capture/blob/main/eval/fixtures/agent-queries.json).
+- **What it doesn't show:** one model, one pass and a synthetic store. A weaker
+  model may add fewer words. The one question between the two descriptions is
+  within chance.
+- **What was ruled out:** Core Spotlight searches by meaning, but over an index it
+  keeps on disk, which Forget couldn't prove erased. Apple's language model needs
+  Apple Intelligence turned on, and Apple says a program with no window has a rate
+  limit, which `pcap-mcp` is.
 
 ## The live forget check
 
@@ -103,6 +170,8 @@ the conformance suite's
 The release plan's live checks are run on the maintainer's Mac and recorded
 here before 0.1.0:
 - the live forget check (above);
-- the seven-day soak (CPU, memory, store growth);
+- the seven-day soak (CPU, memory, store growth), with
+  [`scripts/soak.mjs`](https://github.com/futurepitcher/presence-capture/blob/main/scripts/soak.mjs):
+  `node scripts/soak.mjs --days 7` beside the running app;
 - the screenpipe parity trial;
 - dictation latency.

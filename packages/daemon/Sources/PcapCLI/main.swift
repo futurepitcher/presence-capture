@@ -13,10 +13,12 @@ umask(0o077)
 let usage = """
     pcap: Presence Capture from the command line
 
-      pcap connect <claude-code|claude-desktop|cursor> [--types …] [--levels …] [--days 30] [--yes] [--dry-run]
+      pcap connect <claude-code|claude-desktop|cursor|codex|gemini-cli> [--types …] [--levels …]
+                   [--apps …] [--hide-apps …] [--days 30] [--yes] [--dry-run]
           give an agent its own grant and add pcap-mcp to its MCP config: the change is shown,
           and asked about, before it's made, and the config is copied aside first
-      pcap grant add <client> [--types t,…] [--levels l,…] [--days 30]
+      pcap grant add <client> [--types t,…] [--levels l,…] [--apps a,…] [--hide-apps a,…] [--days 30]
+          --apps reads only those apps, --hide-apps every app but those (com.apple.Safari, or safari)
       pcap grant list [--all]
       pcap grant revoke <grant_id>
       pcap egress [--days 7]       what each agent was given: counts, never content
@@ -93,12 +95,48 @@ func grant(for clientId: String, _ arguments: Arguments) throws -> NewGrant {
         }
         grant.privacyLevels = levels
     }
+    if arguments.options["apps"] != nil || arguments.options["hide-apps"] != nil {
+        let store = try openStore(arguments)
+        defer { store.close() }
+        let captured = try store.appsCaptured()
+        if let apps = arguments.list("apps") {
+            grant.apps = try apps.map { try app($0, among: captured) }
+            // An empty list would read nothing at all, which is never what's meant.
+            if apps.isEmpty { throw Failure("--apps needs an app, or several with commas between") }
+        }
+        if let apps = arguments.list("hide-apps") {
+            grant.hiddenApps = try apps.map { try app($0, among: captured) }
+            if apps.isEmpty { throw Failure("--hide-apps needs an app, or several with commas between") }
+        }
+    }
     return grant
+}
+
+/// The app a person means, as captures name it: a bundle id, or the last part of one that's been
+/// captured ("safari" for com.apple.Safari). A name
+/// that fits none, or two, is refused: a misspelled --hide-apps would hide nothing.
+func app(_ name: String, among captured: [String]) throws -> String {
+    let same = { (a: String, b: String) in a.caseInsensitiveCompare(b) == .orderedSame }
+    if let exact = captured.first(where: { same($0, name) }) { return exact }
+    let named = captured.filter { same($0.split(separator: ".").last.map(String.init) ?? $0, name) }
+    if named.count == 1 { return named[0] }
+    if named.count > 1 { throw Failure("\(name) could be \(named.joined(separator: " or ")): say which") }
+    // A bundle id nothing has been captured from yet: taken as it is, and said.
+    if name.contains("."), !name.contains(where: \.isWhitespace) {
+        FileHandle.standardError.write(Data("Nothing has been captured in \(name) yet: check it's spelled as the app's bundle id.\n".utf8))
+        return name
+    }
+    throw Failure("no app \(name). Apps captured so far:\n  \(captured.isEmpty ? "none" : captured.joined(separator: "\n  "))")
+}
+
+/// Which apps a grant reads, when it isn't every one.
+func appsDescribed(only apps: [String], hidden: [String]) -> String {
+    (apps.contains("*") ? "" : " in \(apps.joined(separator: ", ")) only") + (hidden.isEmpty ? "" : ", never \(hidden.joined(separator: ", "))")
 }
 
 func describe(_ grant: NewGrant) -> String {
     let types = grant.captureTypes == ["*"] ? "every type" : grant.captureTypes.joined(separator: ", ")
-    return "\(grant.privacyLevels.joined(separator: ", ")) captures of \(types), for \(grant.maxRowsPerQuery) rows a read at most, until \(day(grant.expiresAt))"
+    return "\(grant.privacyLevels.joined(separator: ", ")) captures of \(types)\(appsDescribed(only: grant.apps, hidden: grant.hiddenApps)), for \(grant.maxRowsPerQuery) rows a read at most, until \(day(grant.expiresAt))"
 }
 
 func day(_ date: Date) -> String {
@@ -172,7 +210,7 @@ func ask(_ question: String) -> Bool {
 // MARK: Commands
 
 func connect(_ arguments: Arguments) throws {
-    try arguments.check("connect", words: 2, options: ["types", "levels", "days", "pcap-mcp"], flags: ["yes", "dry-run"])
+    try arguments.check("connect", words: 2, options: ["types", "levels", "apps", "hide-apps", "days", "pcap-mcp"], flags: ["yes", "dry-run"])
     guard let name = arguments.words.dropFirst().first, let client = Client(rawValue: name) else {
         throw Failure("connect which? \(Client.allCases.map(\.rawValue).joined(separator: ", "))")
     }
@@ -180,6 +218,8 @@ func connect(_ arguments: Arguments) throws {
     let server = try pcapMCP(arguments)
     let entry = entry(arguments, server: server)
     let grant = try grant(for: client.rawValue, arguments)
+    // Asked for nothing in particular, it reads what the connection it replaces did.
+    let limited = ["types", "levels", "apps", "hide-apps"].contains { arguments.options[$0] != nil }
     let show = { (plan: ConnectPlan) in
         print("Connect \(client.name) to Presence Capture\n")
         print("  Grant \(plan.grantId) for \(client.rawValue): \(describe(grant)).")
@@ -190,7 +230,9 @@ func connect(_ arguments: Arguments) throws {
         print("\n\(plan.diff)\n")
     }
     if arguments.set.contains("dry-run") {
-        show(try connector.plan(client, entry: entry("grn_(issued when it's written)")))
+        let plan = try connector.plan(client, entry: entry("grn_(issued when it's written)"))
+        show(plan)
+        if plan.replacing != nil, !limited { print("Any limits on apps and types that the connection it replaces has are kept.") }
         return
     }
     let interactive = isatty(STDIN_FILENO) == 1
@@ -199,7 +241,7 @@ func connect(_ arguments: Arguments) throws {
     }
     let store = try openStore(arguments)
     defer { store.close() }
-    let connection = try connector.connect(client, store: store, grant: grant, entry: entry) { plan in
+    let connection = try connector.connect(client, store: store, grant: grant, keepLimits: !limited, entry: entry) { plan in
         show(plan)
         return arguments.set.contains("yes") || ask("Write this? [y/N]")
     }
@@ -219,7 +261,7 @@ func connect(_ arguments: Arguments) throws {
 func grantCommand(_ arguments: Arguments) throws {
     switch arguments.words.dropFirst().first {
     case "add":
-        try arguments.check("grant add", words: 3, options: ["types", "levels", "days", "pcap-mcp"])
+        try arguments.check("grant add", words: 3, options: ["types", "levels", "apps", "hide-apps", "days", "pcap-mcp"])
         guard let clientId = arguments.words.dropFirst(2).first, !clientId.isEmpty else { throw Failure("grant add needs a client name, as the agent will be known") }
         let grant = try grant(for: clientId, arguments)
         let store = try openStore(arguments)
@@ -238,7 +280,7 @@ func grantCommand(_ arguments: Arguments) throws {
         for g in grants {
             let state = g.revokedAt.map { "revoked \(day($0))" } ?? (g.expiresAt > now ? "until \(day(g.expiresAt))" : "expired \(day(g.expiresAt))")
             let types = g.captureTypes == ["*"] ? "every type" : g.captureTypes.joined(separator: ",")
-            print("\(g.grantId)  \(g.clientId)  \(state)  \(g.privacyLevels.joined(separator: ",")) · \(types) · \(g.maxRowsPerQuery) rows a read")
+            print("\(g.grantId)  \(g.clientId)  \(state)  \(g.privacyLevels.joined(separator: ",")) · \(types)\(appsDescribed(only: g.apps, hidden: g.hiddenApps)) · \(g.maxRowsPerQuery) rows a read")
         }
     case "revoke":
         try arguments.check("grant revoke", words: 3)

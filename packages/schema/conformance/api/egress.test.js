@@ -136,7 +136,30 @@ test('T8: the egress log is not reachable through a read path', () => {
   const types = rows.map((r) => r.presence_capture_untrusted.provenance.capture_type);
   assert.ok(!types.some((t) => t.includes('egress')));
   // The reader exposes reads of captures and their outputs and nothing else, so there is no surface to ask for it.
-  assert.deepEqual(Object.keys(store.createReader(grantId)), ['read', 'readCaptures', 'readOutputs']);
+  assert.deepEqual(Object.keys(store.createReader(grantId)), ['read', 'readCaptures', 'readOutputs', 'newest']);
+  store.close();
+});
+
+test('a reader is told when the newest capture its grant admits was made, and nothing of one it does not', () => {
+  const store = openStore();
+  const at = (day) => `2026-10-0${day}T00:00:00.000Z`;
+  const add = (day, extra) => store.appendCapture({ captureType: 'screen_text', source: 'screen', sourceApp: 'com.apple.Notes', privacyLevel: 'standard', contentText: 'x', capturedAt: at(day), ...extra });
+  const grant = (extra) => store.createReader(store.issueGrant({ clientId: 'editor', expiresAt: FUTURE, ...extra }));
+  assert.equal(grant().newest(), null);
+  add(1);
+  const third = add(3);
+  add(5, { sourceApp: 'com.apple.MobileSMS' });
+  add(6, { privacyLevel: 'sacred_mode' });
+  add(7, { capturedAt: '2098-01-01T00:00:00.000Z' });
+  assert.equal(grant().newest(), at(5), 'a private or future capture showed');
+  assert.equal(grant({ hiddenApps: ['com.apple.MobileSMS'] }).newest(), at(3), 'a hidden app showed');
+  assert.equal(grant({ timeTo: at(2) }).newest(), at(1));
+  store.revoke({ scopeKind: 'capture', scopeValue: third });
+  assert.equal(grant({ hiddenApps: ['com.apple.MobileSMS'] }).newest(), at(1), 'a forgotten capture showed');
+  const withdrawn = store.issueGrant({ clientId: 'editor', expiresAt: FUTURE });
+  const reader = store.createReader(withdrawn);
+  store.revokeGrant(withdrawn);
+  assert.throws(() => reader.newest(), /grant revoked/);
   store.close();
 });
 

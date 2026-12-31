@@ -138,6 +138,103 @@ final class ConnectTests: XCTestCase {
         }
     }
 
+    // MARK: Codex and Gemini CLI
+
+    func testGeminiCLIKeepsItsOtherSettings() throws {
+        let file = try write(#"{"theme": "GitHub", "mcpServers": {"other": {"command": "/usr/bin/other"}}}"#, to: .geminiCLI)
+        try connector().apply(try connector().plan(.geminiCLI, entry: ServerEntry(pcapMCP: server, grantId: "grn_new", store: storePath)))
+        let after = try json(file)
+        XCTAssertEqual(after["theme"] as? String, "GitHub")
+        let servers = try XCTUnwrap(after["mcpServers"] as? [String: Any])
+        XCTAssertEqual(Set(servers.keys), ["other", "presence-capture"])
+        XCTAssertNil((servers["presence-capture"] as? [String: Any])?["type"], "Gemini CLI's documented entry has no type")
+    }
+
+    func testCodexGetsATableAndEverythingElseStaysAsItWas() throws {
+        let original = """
+            # mine
+            model = "gpt" # the one I like
+            notes = \"\"\"
+            [mcp_servers.presence-capture]
+            not a table: a line of a note
+            \"\"\"
+
+            [mcp_servers.other]
+            command = "/usr/bin/other"
+            args = ["--x"]
+
+            """
+        let file = try write(original, to: .codex)
+        let plan = try connector().plan(.codex, entry: ServerEntry(pcapMCP: server, grantId: "grn_new", store: storePath))
+        XCTAssertNil(plan.replacing)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original, "planning wrote the config")
+        XCTAssertNotNil(try connector().apply(plan))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original + """
+
+            [mcp_servers.presence-capture]
+            command = "\(server)"
+            args = ["--grant", "grn_new", "--store", "\(storePath)"]
+
+            """)
+    }
+
+    func testCodexsEntryIsReplacedWhereverItIsAndItsGrantRevoked() throws {
+        let store = try store()
+        let first = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { _ in true })
+        let file = connector().file(for: .codex)
+        // More follows it, and Codex has written its arguments a line each.
+        let text = try String(contentsOf: file, encoding: .utf8)
+            .replacingOccurrences(of: "args = [", with: "args = [\n  ").replacingOccurrences(of: "\", \"", with: "\",\n  \"").replacingOccurrences(of: "\"]", with: "\",\n]")
+        try Data((text + "enabled = true\n\n# at work\n[profiles.work]\nmodel = \"gpt\"\n").utf8).write(to: file)
+        let second = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { _ in true })
+        XCTAssertEqual(second.revoked, first.grantId, "the grant it replaced can still read")
+        let after = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertEqual(after.components(separatedBy: "[mcp_servers.presence-capture]").count, 2, after)
+        XCTAssertFalse(after.contains(first.grantId), after)
+        XCTAssertTrue(after.hasPrefix("# at work\n[profiles.work]\nmodel = \"gpt\"\n\n[mcp_servers.presence-capture]\n"), after)
+        XCTAssertTrue(after.hasSuffix("]\nenabled = true\n"), "a setting of the person's own was dropped: \(after)")
+    }
+
+    func testCodexsEntryIsFoundHoweverItsHeaderIsWrittenAndWhatFollowsIsKept() throws {
+        for header in ["[mcp_servers.presence-capture] # see [notes]", "[ \"mcp_servers\" . 'presence-capture' ]"] {
+            for next in ["[projects.\"/Users/me/a, b=c\"]", "[profiles.work] # model=o3, high [fast]", "[[other]]", "# the end"] {
+                let text = "\(header)\ncommand = \"x\"\nargs = [\"--grant\", \"grn_old\"]\nenabled_tools = [\n  \"search\", # only\n]\n\n\(next)\n"
+                let file = try write(text, to: .codex)
+                let plan = try connector().plan(.codex, entry: entry("grn_new"))
+                XCTAssertEqual(plan.replacing, "grn_old", text)
+                try connector().apply(plan)
+                let after = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertTrue(after.hasPrefix("\(next)\n\n[mcp_servers.presence-capture]\ncommand = "), after)
+                XCTAssertTrue(after.hasSuffix("\nenabled_tools = [\n  \"search\", # only\n]\n"), after)
+                XCTAssertFalse(after.contains("grn_old"), after)
+            }
+        }
+    }
+
+    func testACodexConfigThisCantBeSureOfIsLeftAlone() throws {
+        for text in [
+            "mcp_servers = { other = { command = \"x\" } }\n",
+            "mcp_servers.presence-capture.command = \"x\"\n",
+            "[mcp_servers]\npresence-capture = { command = \"x\" }\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\n\n[mcp_servers.presence-capture.env]\nPRESENCE_CAPTURE_HOME = \"/other\"\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\nargs = ['--grant', 'grn_old']\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\n[mcp_servers.\"presence-capture\"]\ncommand = \"y\"\n",
+            "note = \"\"\"\nnever closed\n",
+            "[mcp_servers.presence-capture]\ncommand = \"x\"\nenv.HOME = \"/other\"\n",
+            "model = \"gpt\"\r\n",
+            "[mcp_servers.\"presence\\u002dcapture\"]\ncommand = \"x\"\n",
+        ] {
+            let file = try write(text, to: .codex)
+            XCTAssertThrowsError(try connector().plan(.codex, entry: entry("grn_new")), text) { error in
+                guard case ConnectError.unreadable = error else { return XCTFail("\(error)") }
+            }
+            XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), text)
+        }
+        XCTAssertThrowsError(try connector(environment: ["CODEX_HOME": "/elsewhere"]).plan(.codex, entry: entry("grn_new"))) { error in
+            guard case ConnectError.unsupported = error else { return XCTFail("\(error)") }
+        }
+    }
+
     // MARK: Claude Code, through `claude mcp`
 
     func testClaudeCodeIsAddedAtUserScopeThroughItsOwnCommand() throws {
@@ -210,6 +307,167 @@ final class ConnectTests: XCTestCase {
         let grants = try store.grants()
         XCTAssertEqual(grants.map(\.grantId), [shown?.grantId])
         XCTAssertNotNil(grants[0].revokedAt, "a declined connection left its grant readable")
+    }
+
+    func testConnectingAgainKeepsTheLimitsThereWereAndSaysSo() throws {
+        let store = try store()
+        var limited = grant(.codex)
+        (limited.hiddenApps, limited.captureTypes, limited.privacyLevels) = (["com.apple.MobileSMS"], ["screen_text"], ["standard", "sensitive"])
+        _ = try connector().connect(.codex, store: store, grant: limited, entry: entry) { plan in
+            XCTAssertEqual(plan.notes, [])
+            return true
+        }
+        let again = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), keepLimits: true, entry: entry) { plan in
+            XCTAssertEqual(plan.notes, ["The limits on the connection it replaces are kept: nothing captured in com.apple.MobileSMS; only screen_text captures."])
+            return true
+        })
+        let kept = try XCTUnwrap(try store.grants().first { $0.grantId == again.grantId })
+        XCTAssertEqual(kept.hiddenApps, ["com.apple.MobileSMS"])
+        XCTAssertEqual(kept.captureTypes, ["screen_text"])
+        XCTAssertEqual(kept.privacyLevels, ["standard"], "a level is asked for each time, never carried on")
+        // Asked to start over, it does.
+        let fresh = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), entry: entry) { plan in
+            XCTAssertEqual(plan.notes.first?.contains("starts over") , true, "limits were dropped, and nothing said so")
+            return true
+        })
+        XCTAssertEqual(try store.grants().first { $0.grantId == fresh.grantId }?.hiddenApps, [])
+    }
+
+    // MARK: Hiding apps in the menu's window
+
+    /// The person's choice: `ticked` apps hidden, `unticked` ones shown, from a list that had `hidden` ticked.
+    private func choice(_ ticked: [String], unticked: [String] = [], from hidden: [String] = []) -> HiddenApps {
+        var hiding = HiddenApps()
+        hiding.choose(ticked.map { AppChoice(id: $0, name: $0, isHidden: true) } + unticked.map { AppChoice(id: $0, name: $0, isHidden: false) }, from: hidden)
+        return hiding
+    }
+
+    func testHiddenAppsEndUpInTheGrantAndAreKeptUntilThePersonUnhidesThem() throws {
+        let store = try store()
+        func connect(_ hiding: HiddenApps) throws -> (plan: ConnectPlan, grant: GrantInfo) {
+            var shown: ConnectPlan?
+            let made = try XCTUnwrap(try connector().connect(.cursor, store: store, grant: grant(.cursor), keepLimits: true, hiding: hiding, entry: entry, confirm: { plan in
+                shown = plan
+                return true
+            }))
+            return (try XCTUnwrap(shown), try XCTUnwrap(try store.grants().first { $0.grantId == made.grantId }))
+        }
+        let untouched = try connect(HiddenApps())
+        XCTAssertEqual(untouched.grant.apps, ["*"])
+        XCTAssertEqual(untouched.grant.hiddenApps, [], "an app was hidden and nobody asked")
+        XCTAssertEqual(untouched.plan.hiddenApps, [])
+
+        let two = try connect(choice(["com.apple.MobileSMS", "org.example.Notes"]))
+        XCTAssertEqual(two.grant.hiddenApps, ["com.apple.MobileSMS", "org.example.Notes"])
+        XCTAssertEqual(two.plan.hiddenApps, two.grant.hiddenApps, "the window showed something else than was granted")
+
+        let again = try connect(HiddenApps())
+        XCTAssertEqual(again.grant.hiddenApps, two.grant.hiddenApps, "connecting again showed an app that was hidden")
+        XCTAssertEqual(again.plan.hiddenApps, two.grant.hiddenApps)
+        XCTAssertEqual(again.plan.shownAgain, [])
+        XCTAssertEqual(again.plan.notes, [], "hidden apps were said twice")
+
+        let shown = try connect(choice(["org.example.Notes"], unticked: ["com.apple.mobilesms"], from: again.plan.hiddenApps))
+        XCTAssertEqual(shown.grant.hiddenApps, ["org.example.Notes"])
+        XCTAssertEqual(shown.plan.shownAgain, ["com.apple.MobileSMS"])
+        XCTAssertEqual(try store.grants().filter { $0.isActive() }.map(\.grantId), [shown.grant.grantId], "a replaced grant can still read")
+    }
+
+    func testAppsStayHiddenWhenTheEntryWasRemovedOrAnOlderOnePutBack() throws {
+        let store = try store()
+        func connect(_ hiding: HiddenApps) throws -> (plan: ConnectPlan, grant: GrantInfo) {
+            var shown: ConnectPlan?
+            let made = try XCTUnwrap(try connector().connect(.cursor, store: store, grant: grant(.cursor), keepLimits: true, hiding: hiding, entry: entry, confirm: { plan in
+                shown = plan
+                return true
+            }))
+            return (try XCTUnwrap(shown), try XCTUnwrap(try store.grants().first { $0.grantId == made.grantId }))
+        }
+        let file = try connect(HiddenApps()).plan.file
+        let first = try Data(contentsOf: file)
+        // Grants are ordered by when they were issued, to the millisecond.
+        Thread.sleep(forTimeInterval: 0.01)
+        XCTAssertEqual(try connect(choice(["com.apple.MobileSMS"])).grant.hiddenApps, ["com.apple.MobileSMS"])
+
+        try first.write(to: file)
+        Thread.sleep(forTimeInterval: 0.01)
+        let restored = try connect(HiddenApps())
+        XCTAssertEqual(restored.grant.hiddenApps, ["com.apple.MobileSMS"], "putting an older config back showed a hidden app")
+        XCTAssertEqual(restored.plan.hiddenApps, ["com.apple.MobileSMS"])
+
+        try FileManager.default.removeItem(at: file)
+        Thread.sleep(forTimeInterval: 0.01)
+        XCTAssertEqual(try connect(HiddenApps()).grant.hiddenApps, ["com.apple.MobileSMS"], "removing the entry showed a hidden app")
+
+        try FileManager.default.removeItem(at: file)
+        Thread.sleep(forTimeInterval: 0.01)
+        let shown = try connect(choice([], unticked: ["com.apple.MobileSMS"], from: ["com.apple.MobileSMS"]))
+        XCTAssertEqual(shown.grant.hiddenApps, [])
+        XCTAssertEqual(shown.plan.shownAgain, ["com.apple.MobileSMS"])
+    }
+
+    func testLimitsTheWindowDoesNotShowAreKeptAndSaid() throws {
+        let store = try store()
+        var limited = grant(.codex)
+        (limited.hiddenApps, limited.captureTypes) = (["com.apple.MobileSMS"], ["screen_text"])
+        _ = try connector().connect(.codex, store: store, grant: limited, entry: entry) { _ in true }
+        let again = try XCTUnwrap(try connector().connect(.codex, store: store, grant: grant(.codex), keepLimits: true, hiding: choice(["org.example.Notes"]), entry: entry) { plan in
+            XCTAssertEqual(plan.notes, ["The limits on the connection it replaces are kept: only screen_text captures."])
+            return true
+        })
+        let kept = try XCTUnwrap(try store.grants().first { $0.grantId == again.grantId })
+        XCTAssertEqual(kept.hiddenApps, ["com.apple.MobileSMS", "org.example.Notes"])
+        XCTAssertEqual(kept.captureTypes, ["screen_text"])
+    }
+
+    func testOnlyAnAppThePersonUntickedIsShownAgain() {
+        var hiding = choice(["org.example.Notes"], unticked: ["org.example.Mail"], from: ["ORG.example.mail"])
+        // Something else hid Chat meanwhile: it wasn't in the list the person saw, so it stays hidden.
+        XCTAssertEqual(hiding.applied(to: ["org.example.Mail", "org.example.Chat"]), ["org.example.Chat", "org.example.Notes"])
+        // Changed their mind, in the list as it was shown the next time.
+        hiding.choose([AppChoice(id: "org.example.Mail", name: "Mail", isHidden: true)], from: ["org.example.Notes"])
+        XCTAssertEqual(hiding.applied(to: ["org.example.Mail"]), ["org.example.Mail", "org.example.Notes"])
+        XCTAssertEqual(HiddenApps().applied(to: ["org.example.Mail"]), ["org.example.Mail"])
+        XCTAssertEqual(HiddenApps().applied(to: []), [])
+        // Left ticked, it's hidden even if the grant it was hidden by was replaced while the list was open.
+        XCTAssertEqual(choice(["org.example.Mail"], from: ["org.example.Mail"]).applied(to: ["org.example.Chat"]), ["org.example.Chat", "org.example.Mail"])
+    }
+
+    func testTheListOfAppsHasTheHiddenOnesFirstAndEachAppOnce() {
+        let names = ["org.example.Mail": "Mail", "com.example.mail": "Mail", "org.example.Notes": "Notes"]
+        var choices = HiddenApps.choices(captured: ["org.example.Notes", "ORG.EXAMPLE.CHAT", "org.example.Mail", "com.example.mail"],
+                                         hidden: ["org.example.Chat"], name: { names[$0] ?? $0 })
+        XCTAssertEqual(choices, [AppChoice(id: "org.example.Chat", name: "org.example.Chat", isHidden: true),
+                                 AppChoice(id: "org.example.Notes", name: "Notes", isHidden: false),
+                                 AppChoice(id: "org.example.Mail", name: "Mail (org.example.Mail)", isHidden: false),
+                                 AppChoice(id: "com.example.mail", name: "Mail (com.example.mail)", isHidden: false)])
+        HiddenApps.tick("org.example.NOTES", name: "Notes", in: &choices)
+        HiddenApps.tick("org.example.New", name: "New", in: &choices)
+        XCTAssertEqual(choices.filter(\.isHidden).map(\.id), ["org.example.New", "org.example.Chat", "org.example.Notes"])
+    }
+
+    func testAConnectionMadeWhileThisOneWasShownIsNotReplacedByAWiderOne() throws {
+        let store = try store()
+        var other: Connection?
+        XCTAssertThrowsError(try connector().connect(.codex, store: store, grant: grant(.codex), keepLimits: true, entry: entry) { _ in
+            guard other == nil else { return true }
+            var limited = grant(.codex)
+            limited.hiddenApps = ["com.apple.MobileSMS"]
+            other = try connector().connect(.codex, store: store, grant: limited, entry: entry) { _ in true }
+            return true
+        }) { error in
+            guard case ConnectError.changed = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertEqual(try store.grants().filter { $0.isActive() }.map(\.grantId), [try XCTUnwrap(other).grantId])
+    }
+
+    func testAMultiLineSettingOfOursThatEndsLikeACommentIsKeptWhole() throws {
+        let note = "note = \"\"\"\nuse it\n# often\"\"\""
+        let file = try write("[mcp_servers.presence-capture]\ncommand = \"x\"\n\(note)\n# the end\n", to: .codex)
+        try connector().apply(try connector().plan(.codex, entry: entry("grn_new")))
+        let after = try String(contentsOf: file, encoding: .utf8)
+        XCTAssertTrue(after.hasPrefix("# the end\n\n[mcp_servers.presence-capture]\n"), after)
+        XCTAssertTrue(after.hasSuffix("\(note)\n"), after)
     }
 
     func testConnectingAgainRevokesTheGrantItReplaces() throws {
